@@ -25,6 +25,7 @@ interface Anime {
 }
 
 function getImageSource(uri: string, provider: Provider) {
+    if (!uri) return undefined;
     if (provider === "monoschinos" && uri) {
         return {
             uri,
@@ -56,11 +57,12 @@ export default function Screen() {
     };
 
     const handleSearch = async () => {
-        if (!search) return;
+        const query = search.trim();
+        if (!query) return;
         setLoading(true);
         setResults([]);
 
-        const cacheKey = `search_anime_${provider}_${search}`;
+        const cacheKey = `search_anime_${provider}_${query}`;
         const cachedData = await getCache<Anime[]>(cacheKey);
 
         if (cachedData) {
@@ -72,7 +74,7 @@ export default function Screen() {
 
         try {
             const response = await fetch(
-                `${BASE_API_URL}/${provider}/search?title=${search}`,
+                `${BASE_API_URL}/${provider}/search?title=${encodeURIComponent(query)}`,
             );
             let data = await response.json();
 
@@ -86,6 +88,14 @@ export default function Screen() {
                 data = data.map((item: Anime) => ({
                     ...item,
                     image: item.image?.startsWith("http") ? item.image : `https://monoschinos.lol${item.image}`,
+                }));
+            }
+            if (provider === "nyaa") {
+                data = data.map((item: any) => ({
+                    name: item.name,
+                    image: item.image,
+                    url: item.url,
+                    type: item.type ?? "Anime",
                 }));
             }
 

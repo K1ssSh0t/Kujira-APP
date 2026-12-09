@@ -29,6 +29,7 @@ interface AnimeDetails {
 }
 
 function getImageSource(uri: string, provider?: string) {
+  if (!uri) return undefined;
   if (provider === 'monoschinos' && uri) {
     return {
       uri,
@@ -50,6 +51,7 @@ export default function AnimeDetailsScreen() {
   const { provider } = useLocalSearchParams<{ provider: string }>();
   const [details, setDetails] = React.useState<AnimeDetails | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
   const [watchStatus, setWatchStatus] = React.useState<WatchStatus | null>(null);
   const [isWatchlistLoading, setIsWatchlistLoading] = React.useState(true);
 
@@ -57,6 +59,7 @@ export default function AnimeDetailsScreen() {
     const fetchDetails = async () => {
       if (!url) return;
       setLoading(true);
+      setError(null);
       try {
         if (provider === 'jkanime') {
 
@@ -73,11 +76,23 @@ export default function AnimeDetailsScreen() {
         } else {
           const detailsUrl = `${BASE_API_URL}${url}`;
           const response = await fetch(detailsUrl);
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
           const json = await response.json();
-          setDetails(json);
+          if (json?.error || !Array.isArray(json?.episodes)) {
+            throw new Error(json?.error ?? 'Respuesta inválida del proveedor');
+          }
+          setDetails({
+            ...json,
+            genres: json.genres ?? [],
+            episodes: json.episodes ?? [],
+          });
         }
-      } catch (error) {
-        console.error('Failed to fetch anime details:', error);
+      } catch (fetchError) {
+        console.error('Failed to fetch anime details:', fetchError);
+        setDetails(null);
+        setError('No se pudo cargar el detalle del anime.');
       }
       setLoading(false);
     };
@@ -105,6 +120,7 @@ export default function AnimeDetailsScreen() {
         provider: provider,
         animeTitle: details.title,
         animeImage: details.img,
+        ...(url ? { animeUrl: url } : {}),
       },
     });
   };
@@ -150,9 +166,15 @@ export default function AnimeDetailsScreen() {
   return (
     <View className="flex-1 bg-background">
 
-      {loading || !details ? (
+      {loading ? (
         <View className="flex-1 justify-center items-center">
           <ActivityIndicator size="large" color="#8B5CF6" />
+        </View>
+      ) : !details ? (
+        <View className="flex-1 justify-center items-center px-8">
+          <Text className="text-destructive text-center text-[15px]">
+            {error || 'No se pudo cargar el anime.'}
+          </Text>
         </View>
       ) : (
         <ScrollView showsVerticalScrollIndicator={false} contentContainerClassName="pb-10">
@@ -172,7 +194,7 @@ export default function AnimeDetailsScreen() {
                 </Text>
                 {details.genres?.length > 0 && (
                   <Text className="text-white/70 text-[11px] font-semibold uppercase tracking-[1.5px] mt-2">
-                    {[...new Set(details.genres)].slice(0, 3).join('  •  ')}
+                    {[...new Set(details.genres ?? [])].slice(0, 3).join('  •  ')}
                   </Text>
                 )}
               </LinearGradient>
@@ -181,7 +203,7 @@ export default function AnimeDetailsScreen() {
 
           <View className="px-5 pt-1">
             {/* Primary CTA */}
-            {details.episodes.length > 0 && (
+            {(details.episodes?.length ?? 0) > 0 && (
               <Button
                 className="w-full mb-5 h-12 rounded-2xl flex-row gap-2"
                 onPress={() => handleEpisodePress(details.episodes[0].url)}
@@ -222,21 +244,23 @@ export default function AnimeDetailsScreen() {
             </View>
 
             {/* Genres */}
-            <View className="flex-row flex-wrap gap-2 mb-5">
-              {[...new Set(details.genres)].map((genre, index) => (
-                <View
-                  key={`${genre}-${index}`}
-                  className="bg-secondary/70 dark:bg-white/10 px-3 py-1.5 rounded-full"
-                >
-                  <Text className="text-secondary-foreground text-xs font-medium">{genre}</Text>
-                </View>
-              ))}
-            </View>
+            {(details.genres?.length ?? 0) > 0 && (
+              <View className="flex-row flex-wrap gap-2 mb-5">
+                {[...new Set(details.genres ?? [])].map((genre, index) => (
+                  <View
+                    key={`${genre}-${index}`}
+                    className="bg-secondary/70 dark:bg-white/10 px-3 py-1.5 rounded-full"
+                  >
+                    <Text className="text-secondary-foreground text-xs font-medium">{genre}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
 
             {/* Synopsis */}
             <Text className="text-[15px] font-bold mb-1.5">Sinopsis</Text>
             <Text className="text-[14px] text-muted-foreground leading-6 mb-6">
-              {details.synopsis}
+              {details.synopsis?.trim() || 'Sin sinopsis disponible.'}
             </Text>
 
             {/* Episodes */}
@@ -244,16 +268,16 @@ export default function AnimeDetailsScreen() {
               <Text className="text-xl font-extrabold tracking-tight">Episodios</Text>
               <View className="px-2 py-0.5 rounded-full bg-[#8B5CF6]/15 dark:bg-[#8B5CF6]/25">
                 <Text className="text-[11px] font-bold text-[#5B21B6] dark:text-[#C4B5FD]">
-                  {details.episodes.length}
+                  {details.episodes?.length ?? 0}
                 </Text>
               </View>
             </View>
-            {details.episodes.length === 0 && (
+            {(details.episodes?.length ?? 0) === 0 && (
               <Text className="text-[14px] text-muted-foreground leading-6 mb-2">
                 Episodes will appear here once available.
               </Text>
             )}
-            {details.episodes.map((ep) => (
+            {(details.episodes ?? []).map((ep) => (
               <Pressable
                 key={ep.url}
                 onPress={() => handleEpisodePress(ep.url)}

@@ -12,6 +12,7 @@ import { getHistory, HistoryItem } from "~/lib/history";
 import { useFocusEffect, useRouter } from "expo-router";
 
 function getImageSource(uri: string, provider: string) {
+  if (!uri) return undefined;
   if (provider === "monoschinos" && uri) {
     return {
       uri,
@@ -52,6 +53,7 @@ export default function HistoryScreen() {
         provider: item.provider,
         animeTitle: item.title,
         animeImage: item.image,
+        ...(item.provider === "nyaa" ? { animeUrl: item.animeId } : {}),
       },
     });
   };

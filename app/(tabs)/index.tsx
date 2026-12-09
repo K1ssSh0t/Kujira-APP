@@ -24,6 +24,7 @@ const API_URLS: Record<Provider, string> = {
     animeav1: "https://kujira.unusualoticramo.workers.dev/animeav1/latest",
     monoschinos:
         "https://kujira.unusualoticramo.workers.dev/monoschinos/latest",
+    nyaa: "https://kujira.unusualoticramo.workers.dev/nyaa/latest",
 };
 
 interface Anime {
@@ -31,9 +32,14 @@ interface Anime {
     url: string;
     img: string;
     episode: string;
+    animeUrl?: string;
+    size?: string;
+    seeders?: number;
+    quality?: string;
 }
 
 function getImageSource(uri: string, provider: Provider) {
+    if (!uri) return undefined;
     if (provider === "monoschinos" && uri) {
         return {
             uri,
@@ -119,6 +125,18 @@ export default function Screen() {
                         img: item.img?.startsWith("http") ? item.img : `https://monoschinos.lol${item.img}`,
                     }));
                 }
+                if (provider === "nyaa") {
+                    json = json.map((item: any) => ({
+                        title: item.title,
+                        url: item.episodeUrl,
+                        img: item.img,
+                        episode: item.episode,
+                        animeUrl: item.url,
+                        size: item.size,
+                        seeders: item.seeders,
+                        quality: item.quality,
+                    }));
+                }
 
                 setData(json);
                 await setCache(cacheKey, json);
@@ -134,9 +152,11 @@ export default function Screen() {
     }, [provider]);
 
     const handleInfoPress = (anime: Anime) => {
-        const animeUrlSlug = anime.url
-            .replace(/\/episode\//, "/anime/")
-            .replace(/-\d+$/, "");
+        const animeUrlSlug =
+            anime.animeUrl ??
+            (provider === "nyaa"
+                ? `/nyaa/anime/${encodeURIComponent(anime.title)}`
+                : anime.url.replace(/\/episode\//, "/anime/").replace(/-\d+$/, ""));
         router.push({
             pathname: "/anime-details",
             params: {
@@ -154,6 +174,7 @@ export default function Screen() {
                 provider: provider,
                 animeTitle: item.title,
                 animeImage: item.img,
+                ...(item.animeUrl ? { animeUrl: item.animeUrl } : {}),
             },
         });
     };

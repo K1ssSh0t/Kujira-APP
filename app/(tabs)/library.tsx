@@ -14,6 +14,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { cn } from "~/lib/utils";
 
 function getImageSource(uri: string, provider: string) {
+    if (!uri) return undefined;
     if (provider === "monoschinos" && uri) {
         return {
             uri,

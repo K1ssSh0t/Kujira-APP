@@ -42,6 +42,14 @@ interface Server {
     url: string;
     source: string;
     language?: string;
+    type?: "torrent" | string;
+    infoHash?: string;
+    quality?: string;
+    codec?: string;
+    size?: string;
+    sizeBytes?: number;
+    seeders?: number;
+    leechers?: number;
 }
 
 interface EpisodeDetails {
@@ -52,7 +60,12 @@ interface EpisodeDetails {
 
 const BASE_API_URL = "https://kujira.unusualoticramo.workers.dev";
 
+/** Nyaa entrega magnets, no URLs de video: hay que abrirlos en un cliente torrent. */
+const isTorrentServer = (server: Server) =>
+    server.type === "torrent" || server.url.startsWith("magnet:");
+
 function getImageSource(uri?: string, provider?: string) {
+    if (!uri) return undefined;
     if (provider === "monoschinos" && uri) {
         return {
             uri,
@@ -73,18 +86,24 @@ const VIDEO_UA =
 
 export default function EpisodeScreen() {
     const router = useRouter();
-    const { url, provider, animeTitle, animeImage } = useLocalSearchParams<{
-        url: string;
-        provider: string;
-        animeTitle?: string;
-        animeImage?: string;
-    }>();
+    const { url, provider, animeTitle, animeImage, animeUrl } =
+        useLocalSearchParams<{
+            url: string;
+            provider: string;
+            animeTitle?: string;
+            animeImage?: string;
+            animeUrl?: string;
+        }>();
 
     const goToAnimeDetails = () => {
         if (!url) return;
-        const animeSlug = url
-            .replace(/\/episode\//, "/anime/")
-            .replace(/-\d+$/, "");
+        const animeSlug = animeUrl?.startsWith("/")
+            ? animeUrl
+            : provider === "nyaa" && animeTitle
+              ? `/nyaa/anime/${encodeURIComponent(animeTitle)}`
+              : url
+                    .replace(/\/episode\//, "/anime/")
+                    .replace(/-\d+$/, "");
         router.push({
             pathname: "/anime-details",
             params: { url: animeSlug, provider },
@@ -165,10 +184,19 @@ export default function EpisodeScreen() {
                 } else {
                     const episodeUrl = `${BASE_API_URL}${url}`;
                     const response = await fetch(episodeUrl);
+                    if (!response.ok) {
+                        throw new Error(`HTTP ${response.status}`);
+                    }
                     const json = await response.json();
-                    setDetails(json);
+                    if (json?.error || !Array.isArray(json?.servers)) {
+                        throw new Error(
+                            json?.error ?? "Respuesta inválida del proveedor",
+                        );
+                    }
+                    setDetails({ ...json, servers: json.servers ?? [] });
                 }
             } catch (e) {
+                console.error("[Episode] fetch error", e);
                 setError("Failed to fetch episode details");
             } finally {
                 setLoading(false);
@@ -184,22 +212,31 @@ export default function EpisodeScreen() {
     };
 
     const addCurrentEpisodeToHistory = async () => {
-        if (!animeTitle || !animeImage || !provider || !url || !details) return;
+        if (!animeTitle || !provider || !url || !details) return;
 
         try {
             const episodeNumberMatch = url.match(/-(\d+)$/);
-            const episodeNumber = episodeNumberMatch
-                ? parseInt(episodeNumberMatch[1], 10)
-                : 0;
+            const episodeNumber =
+                provider === "nyaa"
+                    ? parseInt(details.numberEpisode, 10) || 0
+                    : episodeNumberMatch
+                      ? parseInt(episodeNumberMatch[1], 10)
+                      : 0;
 
             const animeIdMatch = url.match(/\/([^\/]+)-\d+$/);
-            const animeId = animeIdMatch ? animeIdMatch[1] : "";
+            const animeId = animeUrl?.startsWith("/")
+                ? animeUrl
+                : provider === "nyaa" && animeTitle
+                  ? `/nyaa/anime/${encodeURIComponent(animeTitle)}`
+                  : animeIdMatch
+                    ? animeIdMatch[1]
+                    : "";
 
             await addToHistory({
                 episodeId: url,
                 animeId: animeId,
                 title: animeTitle,
-                image: animeImage,
+                image: animeImage ?? "",
                 episodeNumber: episodeNumber,
                 provider: provider,
             });
@@ -238,6 +275,43 @@ export default function EpisodeScreen() {
         return { url, referer: server.url };
     };
 
+    const openMagnet = async (magnet: string) => {
+        if (Platform.OS !== "android") {
+            await Linking.openURL(magnet).catch(() => {
+                toast.error("No se pudo abrir el magnet", {
+                    description: "Instala un cliente de torrents.",
+                });
+            });
+            return;
+        }
+
+        const startActivity = (options: { data: string; type?: string }) =>
+            IntentLauncher.startActivityAsync(
+                "android.intent.action.VIEW",
+                options,
+            );
+
+        try {
+            // Primer intento: MIME que declaran Flud/LibreTorrent/qBittorrent.
+            await startActivity({
+                data: magnet,
+                type: "application/x-bittorrent",
+            });
+        } catch {
+            try {
+                // Algunos clientes solo registran el esquema magnet, sin MIME.
+                await startActivity({ data: magnet });
+            } catch {
+                await Linking.openURL(magnet).catch(() => {
+                    toast.error("No hay cliente de torrents instalado", {
+                        description:
+                            "Instala Flud, LibreTorrent o qBittorrent para reproducir este episodio.",
+                    });
+                });
+            }
+        }
+    };
+
     const handleInternalPlay = async () => {
         if (!selectedServer) return;
         await addCurrentEpisodeToHistory();
@@ -245,6 +319,11 @@ export default function EpisodeScreen() {
         const server = selectedServer;
         setOptionModalVisible(false);
         setSelectedServer(null);
+
+        if (isTorrentServer(server)) {
+            await openMagnet(server.url);
+            return;
+        }
 
         try {
             const { url, referer } = await resolveSource(server);
@@ -271,6 +350,11 @@ export default function EpisodeScreen() {
         const server = selectedServer;
         setOptionModalVisible(false);
         setSelectedServer(null);
+
+        if (isTorrentServer(server)) {
+            await openMagnet(server.url);
+            return;
+        }
 
         let url: string;
         let referer: string;
@@ -338,6 +422,9 @@ export default function EpisodeScreen() {
         setOptionModalVisible(false);
         setSelectedServer(null);
     };
+
+    const selectedIsTorrent =
+        !!selectedServer && isTorrentServer(selectedServer);
 
     if (loading) {
         return (
@@ -439,8 +526,20 @@ export default function EpisodeScreen() {
                                 </View>
                                 <View className="gap-y-2">
                                     {byLang[lang].map((server) => {
-                                        const isPressable = !!findExtractor(server.name);
+                                        const isTorrent = isTorrentServer(server);
+                                        const isPressable =
+                                            isTorrent ||
+                                            !!findExtractor(server.name);
                                         const external = isExternalSupported(server.name);
+                                        const torrentMeta = [
+                                            server.size,
+                                            server.seeders != null
+                                                ? `${server.seeders} seeds`
+                                                : null,
+                                        ]
+                                            .filter(Boolean)
+                                            .join(" · ");
+
                                         return (
                                             <Pressable
                                                 key={`${lang}-${server.name}-${server.url}`}
@@ -459,27 +558,40 @@ export default function EpisodeScreen() {
                                                             className="text-muted-foreground"
                                                         />
                                                     </View>
-                                                    <Text className="flex-1 ml-3 text-foreground text-[14px] font-semibold" numberOfLines={1}>
-                                                        {server.name}
-                                                    </Text>
+                                                    <View className="flex-1 ml-3">
+                                                        <Text className="text-foreground text-[14px] font-semibold" numberOfLines={1}>
+                                                            {server.name}
+                                                        </Text>
+                                                        {isTorrent && !!torrentMeta && (
+                                                            <Text className="text-muted-foreground text-[11px] mt-0.5" numberOfLines={1}>
+                                                                {torrentMeta}
+                                                            </Text>
+                                                        )}
+                                                    </View>
                                                     {isPressable && (
                                                         <View
                                                             className={`mr-2 px-2.5 py-1 rounded-full ${
-                                                                external
-                                                                    ? "bg-green-500/15"
-                                                                    : "bg-amber-500/15"
+                                                                isTorrent
+                                                                    ? "bg-sky-500/15"
+                                                                    : external
+                                                                      ? "bg-green-500/15"
+                                                                      : "bg-amber-500/15"
                                                             }`}
                                                         >
                                                             <Text
                                                                 className={`text-[11px] font-bold ${
-                                                                    external
-                                                                        ? "text-green-600 dark:text-green-400"
-                                                                        : "text-amber-600 dark:text-amber-400"
+                                                                    isTorrent
+                                                                        ? "text-sky-600 dark:text-sky-300"
+                                                                        : external
+                                                                          ? "text-green-600 dark:text-green-400"
+                                                                          : "text-amber-600 dark:text-amber-400"
                                                                 }`}
                                                             >
-                                                                {external
-                                                                    ? "Interno y externo"
-                                                                    : "Solo interno"}
+                                                                {isTorrent
+                                                                    ? "Torrent"
+                                                                    : external
+                                                                      ? "Interno y externo"
+                                                                      : "Solo interno"}
                                                             </Text>
                                                         </View>
                                                     )}
@@ -512,32 +624,50 @@ export default function EpisodeScreen() {
                             Seleccionar reproductor
                         </Text>
                         <Text className="text-[13px] text-muted-foreground text-center mt-1 mb-5">
-                            ¿Cómo quieres ver este episodio?
+                            {selectedIsTorrent
+                                ? "Se abrirá el magnet en tu cliente de torrents."
+                                : "¿Cómo quieres ver este episodio?"}
                         </Text>
                         <View className="gap-y-2.5">
-                            <Button
-                                onPress={handleInternalPlay}
-                                className="flex-row gap-2 h-12 rounded-2xl"
-                            >
-                                <Monitor
-                                    size={18}
-                                    className="text-primary-foreground"
-                                />
-                                <Text>Interno</Text>
-                            </Button>
-                            <Button
-                                onPress={handleExternalPlay}
-                                variant="secondary"
-                                className="flex-row gap-2 h-12 rounded-2xl"
-                            >
-                                <ExternalLink
-                                    size={18}
-                                    className="text-secondary-foreground"
-                                />
-                                <Text>Externo</Text>
-                            </Button>
+                            {selectedIsTorrent ? (
+                                <Button
+                                    onPress={handleExternalPlay}
+                                    className="flex-row gap-2 h-12 rounded-2xl"
+                                >
+                                    <ExternalLink
+                                        size={18}
+                                        className="text-primary-foreground"
+                                    />
+                                    <Text>Abrir en cliente de torrents</Text>
+                                </Button>
+                            ) : (
+                                <>
+                                    <Button
+                                        onPress={handleInternalPlay}
+                                        className="flex-row gap-2 h-12 rounded-2xl"
+                                    >
+                                        <Monitor
+                                            size={18}
+                                            className="text-primary-foreground"
+                                        />
+                                        <Text>Interno</Text>
+                                    </Button>
+                                    <Button
+                                        onPress={handleExternalPlay}
+                                        variant="secondary"
+                                        className="flex-row gap-2 h-12 rounded-2xl"
+                                    >
+                                        <ExternalLink
+                                            size={18}
+                                            className="text-secondary-foreground"
+                                        />
+                                        <Text>Externo</Text>
+                                    </Button>
+                                </>
+                            )}
                         </View>
                         {selectedServer &&
+                            !selectedIsTorrent &&
                             !isExternalSupported(selectedServer.name) && (
                                 <Text className="text-xs text-amber-600 dark:text-amber-400 text-center mt-3 leading-4">
                                     {selectedServer.name} solo funciona en el
