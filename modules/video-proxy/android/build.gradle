@@ -1,0 +1,17 @@
+apply plugin: 'expo-module-gradle-plugin'
+
+group = 'expo.modules.videoproxy'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.videoproxy"
+}
+
+// Modulo local: no se publica a Maven.
+expoModule {
+  canBePublished false
+}
+
+dependencies {
+  implementation 'org.nanohttpd:nanohttpd:2.3.1'
+}

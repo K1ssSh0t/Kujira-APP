@@ -2,7 +2,18 @@
 
 # dependencies
 node_modules/
-android/
+
+# Proyecto nativo generado por `expo prebuild` (solo el de la raiz).
+# No usar `android/` a secas: eso tambien ignoraria las fuentes nativas de
+# modules/*/android y el build de CI no las tendria.
+/android/
+
+# Artefactos de build de los modulos nativos locales.
+modules/*/android/build/
+modules/*/android/.gradle/
+modules/*/android/.cxx/
+modules/*/android/local.properties
+
 # Expo
 .expo/
 dist/

@@ -9,6 +9,7 @@ import {
     TouchableOpacity,
     ImageBackground,
     Pressable,
+    AppState,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -32,6 +33,14 @@ import {
     ExtractorResult,
 } from "~/lib/extractors";
 import { getProxiedUrl } from "~/modules/video-proxy";
+import {
+    addTorrentStatusListener,
+    getTorrentStatus,
+    isTorrentStreamAvailable,
+    startTorrent,
+    stopTorrent,
+    type TorrentStreamStatus,
+} from "~/modules/torrent-stream";
 import { toast } from "sonner-native";
 import axios from "axios";
 import { addToHistory } from "~/lib/history";
@@ -84,6 +93,17 @@ function getImageSource(uri?: string, provider?: string) {
 const VIDEO_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3";
 
+function formatRate(bytesPerSecond?: number) {
+    if (!bytesPerSecond || bytesPerSecond <= 0) return "";
+    if (bytesPerSecond >= 1024 * 1024) {
+        return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`;
+    }
+    if (bytesPerSecond >= 1024) {
+        return `${Math.round(bytesPerSecond / 1024)} KB/s`;
+    }
+    return `${bytesPerSecond} B/s`;
+}
+
 export default function EpisodeScreen() {
     const router = useRouter();
     const { url, provider, animeTitle, animeImage, animeUrl } =
@@ -127,6 +147,45 @@ export default function EpisodeScreen() {
     const currentTimeRef = React.useRef(0);
     const [isBuffering, setIsBuffering] = React.useState(false);
     const [isLandscape, setIsLandscape] = React.useState(false);
+
+    // Streaming de torrents (Nyaa): el modulo nativo descarga y sirve el video
+    // en 127.0.0.1, y mpv/VLC lo reproducen desde ahi.
+    const [torrentPreparing, setTorrentPreparing] = React.useState(false);
+    const [torrentMessage, setTorrentMessage] = React.useState("");
+    const [activeTorrent, setActiveTorrent] =
+        React.useState<TorrentStreamStatus | null>(null);
+
+    React.useEffect(() => {
+        const subscription = addTorrentStatusListener((status) => {
+            setActiveTorrent(status.active ? status : null);
+            if (status.active && status.message) {
+                setTorrentMessage(status.message);
+            }
+        });
+        return () => subscription.remove();
+    }, []);
+
+    React.useEffect(() => {
+        const refresh = () => {
+            getTorrentStatus()
+                .then((status) => {
+                    if (status.active) setActiveTorrent(status);
+                })
+                .catch(() => {});
+        };
+
+        refresh();
+        // Al volver de mpv/VLC refrescamos progreso y peers.
+        const appStateSub = AppState.addEventListener("change", (state) => {
+            if (state === "active") refresh();
+        });
+
+        return () => {
+            appStateSub.remove();
+            // Al salir del episodio liberamos libtorrent, el servidor y la cache.
+            stopTorrent().catch(() => {});
+        };
+    }, []);
 
     // Mientras el reproductor esta abierto permitimos rotar; al cerrarlo
     // volvemos a bloquear en vertical (la app esta en portrait por defecto).
@@ -414,6 +473,88 @@ export default function EpisodeScreen() {
         }
     };
 
+    /**
+     * Abre la URL local en un reproductor externo. Probamos mpv, luego VLC,
+     * luego el selector del sistema y, si no hay ninguno, el player interno.
+     * No se hace await: startActivityAsync resuelve recien cuando el usuario
+     * vuelve a la app, y queremos ocultar el overlay inmediatamente.
+     */
+    const openTorrentInPlayer = (playUrl: string) => {
+        if (Platform.OS !== "android") {
+            Linking.openURL(playUrl).catch(() => {
+                setVideoSource({ uri: playUrl });
+                setVideoPlayerVisible(true);
+            });
+            return;
+        }
+
+        const title = `${animeTitle ?? ""} - Ep ${
+            details?.numberEpisode ?? ""
+        }`.trim();
+
+        const launch = (packageName?: string) =>
+            IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+                data: playUrl,
+                type: "video/*",
+                ...(packageName ? { packageName } : {}),
+                extra: { title },
+            });
+
+        const fallbackToInternal = () => {
+            setVideoSource({ uri: playUrl });
+            setVideoPlayerVisible(true);
+        };
+
+        launch("is.xyz.mpv")
+            .catch(() => launch("org.videolan.vlc"))
+            .catch(() => launch())
+            .catch(fallbackToInternal);
+    };
+
+    const handleTorrentPlay = async () => {
+        if (!selectedServer) return;
+        const server = selectedServer;
+        setOptionModalVisible(false);
+        setSelectedServer(null);
+        await addCurrentEpisodeToHistory();
+
+        // Sin modulo nativo (iOS o build viejo) seguimos con el cliente externo.
+        if (Platform.OS !== "android" || !isTorrentStreamAvailable) {
+            await openMagnet(server.url);
+            return;
+        }
+
+        setTorrentMessage("Obteniendo metadatos del torrent…");
+        setTorrentPreparing(true);
+        try {
+            const title = `${animeTitle ?? ""} - Ep ${
+                details?.numberEpisode ?? ""
+            }`.trim();
+            const status = await startTorrent({
+                magnet: server.url,
+                torrentUrl: server.source,
+                title,
+            });
+            if (!status.active) {
+                // Se cancelo mientras se preparaba (stop o salida).
+                return;
+            }
+            setActiveTorrent(status);
+            if (!status.url) {
+                throw new Error("El servidor local no devolvió una URL");
+            }
+            openTorrentInPlayer(status.url);
+        } catch (e) {
+            console.error("[TorrentPlay] error", e);
+            const message = e instanceof Error ? e.message : String(e);
+            toast.error("No se pudo iniciar el streaming", {
+                description: message,
+            });
+        } finally {
+            setTorrentPreparing(false);
+        }
+    };
+
     const seekBy = (seconds: number) => {
         videoRef.current?.seek(currentTimeRef.current + seconds);
     };
@@ -489,6 +630,54 @@ export default function EpisodeScreen() {
                     <Info size={18} className="text-foreground" />
                     <Text>Ver anime</Text>
                 </Button>
+
+                {activeTorrent?.active && (
+                    <Card className="mb-5 p-4 rounded-[18px] border-sky-500/30 bg-sky-500/5">
+                        <View className="flex-row items-center justify-between">
+                            <View className="flex-row items-center gap-2 flex-1">
+                                <ActivityIndicator size="small" color="#0284C7" />
+                                <Text className="text-foreground text-[13px] font-bold">
+                                    Torrent activo
+                                </Text>
+                            </View>
+                            <Button
+                                variant="ghost"
+                                className="h-8 px-3"
+                                onPress={() => {
+                                    stopTorrent().catch(() => {});
+                                    setActiveTorrent(null);
+                                }}
+                            >
+                                <Text className="text-destructive text-[12px]">
+                                    Detener
+                                </Text>
+                            </Button>
+                        </View>
+                        <Text
+                            className="text-muted-foreground text-[11px] mt-1"
+                            numberOfLines={1}
+                        >
+                            {activeTorrent.fileName ??
+                                activeTorrent.name ??
+                                "Video"}{" "}
+                            ·{" "}
+                            {Math.round((activeTorrent.progress ?? 0) * 100)}%
+                            {formatRate(activeTorrent.downloadRate)
+                                ? ` · ${formatRate(activeTorrent.downloadRate)}`
+                                : ""}
+                            {activeTorrent.peers != null
+                                ? ` · ${activeTorrent.peers} peers`
+                                : ""}
+                        </Text>
+                        <Text className="text-muted-foreground text-[11px] mt-0.5">
+                            {activeTorrent.phase === "buffering"
+                                ? "Buffering..."
+                                : activeTorrent.phase === "streaming"
+                                  ? "Reproduciendo"
+                                  : activeTorrent.message ?? ""}
+                        </Text>
+                    </Card>
+                )}
 
                 <Text className="text-[15px] font-bold text-foreground mb-3">
                     Servidores disponibles
@@ -625,21 +814,54 @@ export default function EpisodeScreen() {
                         </Text>
                         <Text className="text-[13px] text-muted-foreground text-center mt-1 mb-5">
                             {selectedIsTorrent
-                                ? "Se abrirá el magnet en tu cliente de torrents."
+                                ? "Se reproducirá desde un servidor local; la primera vez puede tardar en conectar."
                                 : "¿Cómo quieres ver este episodio?"}
                         </Text>
                         <View className="gap-y-2.5">
                             {selectedIsTorrent ? (
-                                <Button
-                                    onPress={handleExternalPlay}
-                                    className="flex-row gap-2 h-12 rounded-2xl"
-                                >
-                                    <ExternalLink
-                                        size={18}
-                                        className="text-primary-foreground"
-                                    />
-                                    <Text>Abrir en cliente de torrents</Text>
-                                </Button>
+                                <>
+                                    {isTorrentStreamAvailable && (
+                                        <Button
+                                            onPress={handleTorrentPlay}
+                                            disabled={torrentPreparing}
+                                            className="flex-row gap-2 h-12 rounded-2xl"
+                                        >
+                                            <Monitor
+                                                size={18}
+                                                className="text-primary-foreground"
+                                            />
+                                            <Text>Streaming local (mpv/VLC)</Text>
+                                        </Button>
+                                    )}
+                                    <Button
+                                        onPress={handleExternalPlay}
+                                        variant={
+                                            isTorrentStreamAvailable
+                                                ? "secondary"
+                                                : "default"
+                                        }
+                                        className="flex-row gap-2 h-12 rounded-2xl"
+                                    >
+                                        <ExternalLink
+                                            size={18}
+                                            className={
+                                                isTorrentStreamAvailable
+                                                    ? "text-secondary-foreground"
+                                                    : "text-primary-foreground"
+                                            }
+                                        />
+                                        <Text>
+                                            Abrir en cliente de torrents
+                                        </Text>
+                                    </Button>
+                                    {!isTorrentStreamAvailable && (
+                                        <Text className="text-xs text-amber-600 dark:text-amber-400 text-center mt-3 leading-4">
+                                            Esta versión no incluye el módulo de
+                                            streaming; se abrirá el magnet en tu
+                                            cliente.
+                                        </Text>
+                                    )}
+                                </>
                             ) : (
                                 <>
                                     <Button
@@ -678,6 +900,42 @@ export default function EpisodeScreen() {
                             onPress={closeOptionModal}
                             variant="ghost"
                             className="mt-3 h-11 rounded-2xl"
+                        >
+                            <Text>Cancelar</Text>
+                        </Button>
+                    </View>
+                </View>
+            </Modal>
+
+            <Modal
+                visible={torrentPreparing}
+                transparent
+                animationType="fade"
+                onRequestClose={() => {}}
+            >
+                <View className="flex-1 bg-black/80 items-center justify-center px-6">
+                    <View className="bg-card p-6 rounded-[24px] w-full max-w-sm border border-border/60 items-center">
+                        <ActivityIndicator size="large" color="#8B5CF6" />
+                        <Text className="text-foreground text-[16px] font-extrabold mt-4">
+                            Preparando torrent
+                        </Text>
+                        <Text className="text-muted-foreground text-center text-[13px] mt-1 leading-5">
+                            {torrentMessage ||
+                                "Obteniendo metadatos y buscando peers…"}
+                        </Text>
+                        <Text className="text-muted-foreground/70 text-center text-[11px] mt-3 leading-4">
+                            La descarga continua en segundo plano mientras el
+                            reproductor está abierto.
+                        </Text>
+                        <Button
+                            variant="secondary"
+                            className="mt-5 h-10 px-6 rounded-xl"
+                            onPress={() => {
+                                // requestStop corta la espera de metadatos sin
+                                // bloquear; el overlay se cierra enseguida.
+                                stopTorrent().catch(() => {});
+                                setTorrentPreparing(false);
+                            }}
                         >
                             <Text>Cancelar</Text>
                         </Button>

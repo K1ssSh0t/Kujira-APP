@@ -1,0 +1,33 @@
+apply plugin: 'expo-module-gradle-plugin'
+
+group = 'expo.modules.torrentstream'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.torrentstream"
+}
+
+// Modulo local: no se publica a Maven, solo se enlaza en la app.
+expoModule {
+  canBePublished false
+}
+
+dependencies {
+  implementation 'org.nanohttpd:nanohttpd:2.3.1'
+
+  // libtorrent 2.x con bindings Android. -38 se compila contra API 24
+  // (minSdk del proyecto); -39 exige API 28.
+  implementation 'org.libtorrent4j:libtorrent4j:2.1.0-38'
+  implementation 'org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-38'
+  implementation 'org.libtorrent4j:libtorrent4j-android-arm:2.1.0-38'
+
+  // Los artefactos nativos son JARs con lib/<abi>/libtorrent4j.so. AGP los
+  // empaqueta automaticamente; no hace falta copiarlos a jniLibs.
+}
+
+// Las apps que consumen este modulo no deben ofuscar las clases JNI.
+android {
+  defaultConfig {
+    consumerProguardFiles 'consumer-proguard-rules.pro'
+  }
+}

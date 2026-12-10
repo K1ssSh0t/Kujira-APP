@@ -32,14 +32,20 @@ API ya disponible en `https://kujira.unusualoticramo.workers.dev/nyaa/*`. Contra
 
 Objetivo: correr el torrent dentro de la app, exponer `http://127.0.0.1:PORT/stream` y pasársela a mpv con `IntentLauncher`.
 
-- [ ] Crear `modules/torrent-stream/` (`expo-module.config.json`, `index.ts`, `android/build.gradle`, `AndroidManifest.xml`, Kotlin).
-- [ ] Dependencia `libtorrent4j` + `libtorrent4j-android` (o `TorrentStream-Android`).
-- [ ] API JS: `startTorrent(magnet) → { url, port, infoHash }`, `stopTorrent()`, `getStatus()`.
-- [ ] `StreamServer` en `127.0.0.1` con soporte de `Range` para que mpv pueda hacer seek.
-- [ ] `TorrentStreamService` (foreground service) con notificación persistente; mantiene sesión + servidor vivos mientras mpv está en primer plano.
-- [ ] Permisos `FOREGROUND_SERVICE` y `POST_NOTIFICATIONS` (Android 13+).
-- [ ] `episode.tsx`: para torrents, `startTorrent(magnet)` → `IntentLauncher` con `data: url, type: "video/*"`.
-- [ ] Cleanup al volver a la app (`AppState` active) o desmontar: `stopTorrent()` y borrar `cacheDir/torrents/<infoHash>`.
-- [ ] Fallback si mpv no está instalado: mensaje o `react-native-video` con la URL local.
-- [ ] Probar: cambio a mpv, seek, cleanup del directorio temporal.
-- [ ] Documentar limitación: solo Android, APK más pesado (~20–40 MB) y riesgo de compatibilidad con Expo 54 / RN 0.81.
+- [x] Crear `modules/torrent-stream/` (`expo-module.config.json`, `index.ts`, `android/build.gradle`, `AndroidManifest.xml`, Kotlin).
+- [x] Dependencia `libtorrent4j 2.1.0-38` + `libtorrent4j-android-arm64`/`-android-arm` + NanoHTTPD.
+- [x] API JS: `startTorrent({ magnet, torrentUrl, title }) → { url, ... }`, `stopTorrent()`, `getTorrentStatus()`, `addTorrentStatusListener()`.
+- [x] `TorrentStreamServer` en `127.0.0.1` con `Range`/206. Las lecturas se bloquean hasta que la pieza está en disco (con deadline por pieza y timeout de estancamiento).
+- [x] `TorrentStreamService` (foreground `dataSync`) con notificación; mantiene el proceso vivo mientras mpv/VLC reproduce.
+- [x] Permisos `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` y `POST_NOTIFICATIONS`.
+- [x] `episode.tsx`: botón de streaming local + overlay de preparación con cancelar; cadena mpv → VLC → selector → player interno.
+- [x] Cleanup al desmontar el episodio y al detener: `stopTorrent()` + borrado de `cacheDir/torrents/<infoHash>`; barrido de restos al iniciar.
+- [x] Fallback si mpv no está instalado (VLC, selector del sistema o `react-native-video` con la URL local).
+- [x] `plugins/withTorrentStream.js`: network security config que habilita cleartext solo para `127.0.0.1`/`localhost` (necesario para ExoPlayer en Android 9+).
+- [x] `start`/`stop` corren en un worker propio para que la cola serial de Expo no bloquee la UI (cancelar no espera los 45 s de metadatos).
+- [ ] Probar en el teléfono: metadatos, apertura en mpv, seek, volver a la app, detener y verificar que se borra la caché.
+- [x] Documentar limitación: solo Android, APK ~30 MB más pesado por `libtorrent4j` (arm + arm64) y riesgo de compatibilidad con Expo 54 / RN 0.81.
+
+> Nota de repo: `.gitignore` tenía `android/` sin anclar y también ignoraba
+> `modules/*/android`; se cambió a `/android/` para que las fuentes nativas de
+> los módulos se puedan commitear (sin esto, el build de CI no las tendría).

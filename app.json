@@ -36,7 +36,8 @@
       "expo-router",
       "expo-web-browser",
       "react-native-video",
-      "./plugins/withInstallPermission"
+      "./plugins/withInstallPermission",
+      "./plugins/withTorrentStream"
     ],
     "experiments": {
       "typedRoutes": true
