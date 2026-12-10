@@ -54,14 +54,47 @@ class TorrentStreamModule : Module() {
             val magnet = options["magnet"] as? String
             val torrentUrl = options["torrentUrl"] as? String
             val title = options["title"] as? String
+            val saveOnComplete = options["saveOnComplete"] as? Boolean ?: false
+            val saveLocation = options["saveLocation"] as? String
 
             worker.execute {
                 try {
-                    promise.resolve(target.start(magnet, torrentUrl, title))
+                    promise.resolve(
+                        target.start(
+                            magnet,
+                            torrentUrl,
+                            title,
+                            saveOnComplete,
+                            saveLocation,
+                        ),
+                    )
                 } catch (t: Throwable) {
                     promise.reject(
                         "ERR_TORRENT_START",
                         t.message ?: "No se pudo iniciar el streaming",
+                        t,
+                    )
+                }
+            }
+        }
+
+        AsyncFunction("saveVideo") { location: String?, promise: Promise ->
+            val target = manager
+            if (target == null) {
+                promise.reject(
+                    "ERR_TORRENT_SAVE",
+                    "No hay un torrent activo",
+                    null,
+                )
+                return@AsyncFunction
+            }
+            worker.execute {
+                try {
+                    promise.resolve(target.saveVideo(location))
+                } catch (t: Throwable) {
+                    promise.reject(
+                        "ERR_TORRENT_SAVE",
+                        t.message ?: "No se pudo guardar el video",
                         t,
                     )
                 }

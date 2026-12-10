@@ -7,6 +7,15 @@ export type TorrentPhase =
     | "streaming"
     | "error";
 
+export type TorrentSaveLocation = "gallery" | "downloads" | "app";
+
+export interface SavedTorrentVideo {
+    /** Ruta absoluta o content:// URI del archivo guardado. */
+    path: string;
+    name: string;
+    location: TorrentSaveLocation | string;
+}
+
 export interface TorrentStreamStatus {
     /** true mientras hay una sesion de streaming activa (aunque este en buffering). */
     active: boolean;
@@ -33,6 +42,12 @@ export interface TorrentStreamStatus {
     buffering?: boolean;
     /** true si el torrent termino de descargarse. */
     done?: boolean;
+    /** true mientras se copia el video a la ubicacion elegida. */
+    saving?: boolean;
+    /** Ruta/URI de la copia guardada, si el usuario la activo. */
+    savedPath?: string;
+    /** Mensaje de error si la copia automatica fallo. */
+    saveError?: string;
     error?: string;
 }
 
@@ -43,12 +58,17 @@ export interface StartTorrentOptions {
     torrentUrl?: string;
     /** Titulo para la notificacion del servicio. */
     title?: string;
+    /** Copiar el video automaticamente cuando termine la descarga. */
+    saveOnComplete?: boolean;
+    /** Destino de la copia automatica. */
+    saveLocation?: TorrentSaveLocation;
 }
 
 interface TorrentStreamNativeModule {
     start(options: StartTorrentOptions): Promise<TorrentStreamStatus>;
     stop(): Promise<void>;
     getStatus(): Promise<TorrentStreamStatus>;
+    saveVideo(location?: string): Promise<SavedTorrentVideo>;
 }
 
 type TorrentEvents = {
@@ -91,6 +111,19 @@ export async function startTorrent(
 export async function stopTorrent(): Promise<void> {
     if (!nativeModule) return;
     await nativeModule.stop();
+}
+
+/**
+ * Copia el video ya descargado a Galeria/Descargas o a la carpeta de la app.
+ * Falla si la descarga todavia no llego al 100%.
+ */
+export async function saveTorrentVideo(
+    location?: TorrentSaveLocation,
+): Promise<SavedTorrentVideo> {
+    if (!nativeModule) {
+        throw new Error("Torrent streaming no esta disponible en esta version");
+    }
+    return nativeModule.saveVideo(location);
 }
 
 /** Estado actual (util al volver del reproductor externo). */

@@ -1,13 +1,23 @@
 package expo.modules.torrentstream
 
+import android.Manifest
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
 import org.libtorrent4j.swig.torrent_flags_t
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -78,6 +88,26 @@ class TorrentStreamManager(private val context: Context) {
     @Volatile
     private var lastDeadlinePiece = -1
 
+    /** Copia automatica del video al terminar la descarga. */
+    @Volatile
+    private var saveOnComplete = false
+
+    @Volatile
+    private var saveLocation = LOCATION_GALLERY
+
+    /** Ruta/URI de la ultima copia guardada en esta sesion. */
+    @Volatile
+    private var savedPath: String? = null
+
+    @Volatile
+    private var saveError: String? = null
+
+    @Volatile
+    private var saving = false
+
+    /** Serializa la copia automatica y la manual para no duplicar el archivo. */
+    private val saveLock = Any()
+
     @Volatile
     private var title: String = ""
 
@@ -90,11 +120,18 @@ class TorrentStreamManager(private val context: Context) {
         magnet: String?,
         torrentUrl: String?,
         title: String?,
+        saveOnComplete: Boolean = false,
+        saveLocation: String? = null,
     ): MutableMap<String, Any?> {
         stopInternal(deleteFiles = true)
         stopping = false
         stopRequested = false
         this.title = title?.trim().orEmpty()
+        this.saveOnComplete = saveOnComplete
+        this.saveLocation = normalizeLocation(saveLocation)
+        savedPath = null
+        saveError = null
+        saving = false
 
         val magnetUri = magnet?.trim().orEmpty()
         if (magnetUri.isEmpty() && torrentUrl.isNullOrBlank()) {
@@ -291,6 +328,62 @@ class TorrentStreamManager(private val context: Context) {
 
     fun getStatus(): MutableMap<String, Any?> = lastStatus
 
+    /**
+     * Copia el video (ya descargado) a la ubicacion elegida por el usuario:
+     * "gallery" (Movies/Kujira), "downloads" (Download/Kujira) o "app"
+     * (almacenamiento propio de la app, sin permisos).
+     */
+    fun saveVideo(location: String? = null): MutableMap<String, Any?> {
+        val st = state ?: throw IllegalStateException("No hay un torrent activo")
+        val th = st.torrentHandle
+        if (!th.isValid() || !th.status().isFinished) {
+            throw IllegalStateException(
+                "El video todavia no termino de descargarse",
+            )
+        }
+
+        val target = normalizeLocation(location ?: saveLocation)
+        synchronized(saveLock) {
+            val existing = savedPath
+            if (existing != null) {
+                return mutableMapOf(
+                    "path" to existing,
+                    "name" to st.fileName,
+                    "location" to target,
+                )
+            }
+            if (saving) {
+                throw IllegalStateException(
+                    "La copia del video ya esta en curso",
+                )
+            }
+            saving = true
+            try {
+                val path = exportVideo(st, target)
+                savedPath = path
+                saveError = null
+            } finally {
+                saving = false
+            }
+        }
+
+        val path = savedPath
+            ?: throw IllegalStateException("No se pudo guardar el video")
+        if (isTokenActive(st.token)) {
+            val updated = lastStatus.toMutableMap()
+            updated["active"] = true
+            updated["saving"] = false
+            updated["savedPath"] = path
+            updated.remove("saveError")
+            emit(updated)
+        }
+        return mutableMapOf(
+            "path" to path,
+            "name" to st.fileName,
+            "location" to target,
+        )
+    }
+
     fun currentState(): StreamState? = state
 
     fun isTokenActive(token: String): Boolean {
@@ -425,6 +518,34 @@ class TorrentStreamManager(private val context: Context) {
                             },
                         ),
                     )
+                    // Copia automatica: solo cuando el video ya se descargo
+                    // entero y el usuario activo "Guardar video".
+                    if (saveOnComplete && s.isFinished && !saving && savedPath == null) {
+                        saving = true
+                        Thread({
+                            synchronized(saveLock) {
+                                try {
+                                    if (!isTokenActive(st.token) ||
+                                        savedPath != null
+                                    ) {
+                                        return@synchronized
+                                    }
+                                    val path = exportVideo(st, saveLocation)
+                                    if (isTokenActive(st.token)) {
+                                        savedPath = path
+                                        saveError = null
+                                    }
+                                } catch (t: Throwable) {
+                                    if (isTokenActive(st.token)) {
+                                        saveError = t.message
+                                            ?: "No se pudo guardar el video"
+                                    }
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        }, "kujira-torrent-save").start()
+                    }
                     if (firstReady) {
                         TorrentStreamService.update(
                             context,
@@ -461,6 +582,9 @@ class TorrentStreamManager(private val context: Context) {
         session = null
         state = null
         lastDeadlinePiece = -1
+        savedPath = null
+        saveError = null
+        saving = false
 
         if (currentHandle != null && currentSession != null) {
             runCatching { currentSession.remove(currentHandle) }
@@ -576,6 +700,164 @@ class TorrentStreamManager(private val context: Context) {
         return best
     }
 
+    private fun normalizeLocation(value: String?): String = when (value) {
+        LOCATION_DOWNLOADS -> LOCATION_DOWNLOADS
+        LOCATION_APP -> LOCATION_APP
+        else -> LOCATION_GALLERY
+    }
+
+    /**
+     * Copia [StreamState.filePath] a almacenamiento publico. En Android 10+
+     * usa MediaStore (sin permisos); en Android 7-9 escribe en la carpeta
+     * publica y requiere WRITE_EXTERNAL_STORAGE (lo pide la capa JS).
+     */
+    private fun exportVideo(st: StreamState, location: String): String {
+        val source = st.filePath
+        if (!source.exists() || source.length() <= 0L) {
+            throw IllegalStateException("El archivo de video no esta en disco")
+        }
+        val name = st.fileName.ifBlank { "video.${extensionOf(st.fileName)}" }
+        val mime = mimeTypeOf(name)
+
+        if (location == LOCATION_APP) {
+            val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+                ?: File(context.filesDir, "Movies")
+            val dir = File(base, SAVE_FOLDER).apply { mkdirs() }
+            val dest = uniqueFile(dir, name)
+            copyFile(source, dest)
+            return dest.absolutePath
+        }
+
+        val downloads = location == LOCATION_DOWNLOADS
+        val publicDir = if (downloads) {
+            Environment.DIRECTORY_DOWNLOADS
+        } else {
+            Environment.DIRECTORY_MOVIES
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return saveWithMediaStore(st, name, mime, "$publicDir/$SAVE_FOLDER", downloads)
+        }
+
+        if (context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException(
+                "Falta el permiso de almacenamiento para guardar el video",
+            )
+        }
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(publicDir),
+            SAVE_FOLDER,
+        )
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("No se pudo crear la carpeta $SAVE_FOLDER")
+        }
+        val dest = uniqueFile(dir, name)
+        copyFile(source, dest)
+        MediaScannerConnection.scanFile(
+            context,
+            arrayOf(dest.absolutePath),
+            arrayOf(mime),
+            null,
+        )
+        return dest.absolutePath
+    }
+
+    private fun saveWithMediaStore(
+        st: StreamState,
+        name: String,
+        mime: String,
+        relativePath: String,
+        downloads: Boolean,
+    ): String {
+        val resolver = context.contentResolver
+        val collection = if (downloads) {
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values)
+            ?: throw IllegalStateException("No se pudo crear el archivo de destino")
+
+        try {
+            val output = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("No se pudo abrir el destino del video")
+            output.use { out ->
+                FileInputStream(st.filePath).use { input ->
+                    copyStream(input, out)
+                }
+            }
+            val publish = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, publish, null, null)
+            return uri.toString()
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        val first = File(dir, name)
+        if (!first.exists()) return first
+
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var index = 1
+        while (true) {
+            val candidate = File(dir, "$base ($index)$ext")
+            if (!candidate.exists()) return candidate
+            index += 1
+        }
+    }
+
+    private fun copyFile(source: File, dest: File) {
+        try {
+            FileInputStream(source).use { input ->
+                java.io.FileOutputStream(dest).use { output ->
+                    copyStream(input, output)
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { dest.delete() }
+            throw t
+        }
+    }
+
+    private fun copyStream(input: InputStream, output: OutputStream) {
+        val buffer = ByteArray(1 shl 20)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            output.write(buffer, 0, read)
+        }
+        output.flush()
+    }
+
+    private fun mimeTypeOf(name: String): String = when (extensionOf(name)) {
+        "mp4" -> "video/mp4"
+        "m4v" -> "video/x-m4v"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "avi" -> "video/x-msvideo"
+        "mov" -> "video/quicktime"
+        "ts", "m2ts" -> "video/mp2t"
+        "flv" -> "video/x-flv"
+        "wmv" -> "video/x-ms-wmv"
+        "mpg", "mpeg" -> "video/mpeg"
+        "3gp" -> "video/3gpp"
+        else -> "video/mp4"
+    }
+
     private fun status(
         active: Boolean,
         phase: String,
@@ -614,6 +896,11 @@ class TorrentStreamManager(private val context: Context) {
             map["fileName"] = state.fileName
             map["size"] = state.fileSize
         }
+        if (active) {
+            map["saving"] = saving
+            savedPath?.let { map["savedPath"] = it }
+            saveError?.let { map["saveError"] = it }
+        }
         return map
     }
 
@@ -649,6 +936,12 @@ class TorrentStreamManager(private val context: Context) {
         private const val MAX_TORRENT_BYTES = 8L * 1024 * 1024
         private const val STALL_TIMEOUT_MS = 90_000L
         private const val DEADLINE_WINDOW = 8
+
+        /** Carpeta visible en Galeria/Descargas/Archivos. */
+        private const val SAVE_FOLDER = "Kujira"
+        private const val LOCATION_GALLERY = "gallery"
+        private const val LOCATION_DOWNLOADS = "downloads"
+        private const val LOCATION_APP = "app"
 
         private val VIDEO_EXTENSIONS = listOf(
             ".mp4",

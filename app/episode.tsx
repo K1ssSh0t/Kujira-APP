@@ -10,6 +10,7 @@ import {
     ImageBackground,
     Pressable,
     AppState,
+    PermissionsAndroid,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -37,10 +38,12 @@ import {
     addTorrentStatusListener,
     getTorrentStatus,
     isTorrentStreamAvailable,
+    saveTorrentVideo,
     startTorrent,
     stopTorrent,
     type TorrentStreamStatus,
 } from "~/modules/torrent-stream";
+import { getTorrentSettings, type TorrentSaveLocation } from "~/lib/torrent-settings";
 import { toast } from "sonner-native";
 import axios from "axios";
 import { addToHistory } from "~/lib/history";
@@ -511,6 +514,31 @@ export default function EpisodeScreen() {
             .catch(fallbackToInternal);
     };
 
+    /**
+     * Android 7-9 escribe en Movies/Download publicos y necesita el permiso
+     * en tiempo de ejecucion. Android 10+ y la carpeta de la app no.
+     */
+    const ensureSavePermission = async (
+        location: TorrentSaveLocation,
+    ): Promise<boolean> => {
+        if (
+            Platform.OS !== "android" ||
+            Number(Platform.Version) >= 29 ||
+            location === "app"
+        ) {
+            return true;
+        }
+        const granted = await PermissionsAndroid.request(
+            PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE,
+        );
+        if (granted === PermissionsAndroid.RESULTS.GRANTED) return true;
+        toast.error("Permiso denegado", {
+            description:
+                "Sin permiso de almacenamiento elegí 'Carpeta de la app' en Configuración.",
+        });
+        return false;
+    };
+
     const handleTorrentPlay = async () => {
         if (!selectedServer) return;
         const server = selectedServer;
@@ -530,10 +558,16 @@ export default function EpisodeScreen() {
             const title = `${animeTitle ?? ""} - Ep ${
                 details?.numberEpisode ?? ""
             }`.trim();
+            const torrentSettings = await getTorrentSettings();
+            const canAutoSave = torrentSettings.saveEnabled
+                ? await ensureSavePermission(torrentSettings.saveLocation)
+                : false;
             const status = await startTorrent({
                 magnet: server.url,
                 torrentUrl: server.source,
                 title,
+                saveOnComplete: canAutoSave,
+                saveLocation: torrentSettings.saveLocation,
             });
             if (!status.active) {
                 // Se cancelo mientras se preparaba (stop o salida).
@@ -552,6 +586,29 @@ export default function EpisodeScreen() {
             });
         } finally {
             setTorrentPreparing(false);
+        }
+    };
+
+    const handleSaveTorrentVideo = async () => {
+        try {
+            const settings = await getTorrentSettings();
+            if (!(await ensureSavePermission(settings.saveLocation))) return;
+
+            const saved = await saveTorrentVideo(settings.saveLocation);
+            const where =
+                settings.saveLocation === "gallery"
+                    ? "Galería (Movies/Kujira)"
+                    : settings.saveLocation === "downloads"
+                      ? "Descargas (Download/Kujira)"
+                      : "carpeta de la app";
+            toast.success("Video guardado", {
+                description: `${saved.name} · ${where}`,
+            });
+        } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            toast.error("No se pudo guardar el video", {
+                description: message,
+            });
         }
     };
 
@@ -676,6 +733,47 @@ export default function EpisodeScreen() {
                                   ? "Reproduciendo"
                                   : activeTorrent.message ?? ""}
                         </Text>
+                        {activeTorrent.done &&
+                            activeTorrent.saving &&
+                            !activeTorrent.savedPath && (
+                                <View className="flex-row items-center gap-2 mt-3">
+                                    <ActivityIndicator
+                                        size="small"
+                                        color="#10B981"
+                                    />
+                                    <Text className="text-muted-foreground text-[11px]">
+                                        Guardando copia del video…
+                                    </Text>
+                                </View>
+                            )}
+                        {activeTorrent.done &&
+                            !activeTorrent.saving &&
+                            !activeTorrent.savedPath && (
+                                <Button
+                                    variant="outline"
+                                    className="h-9 rounded-xl mt-3"
+                                    onPress={handleSaveTorrentVideo}
+                                >
+                                    <Text className="text-[12px]">
+                                        Guardar video
+                                    </Text>
+                                </Button>
+                            )}
+                        {activeTorrent.savedPath && (
+                            <Text
+                                className="text-emerald-600 dark:text-emerald-400 text-[11px] mt-2"
+                                numberOfLines={1}
+                            >
+                                Guardado: {activeTorrent.savedPath}
+                            </Text>
+                        )}
+                        {activeTorrent.saveError &&
+                            !activeTorrent.savedPath && (
+                                <Text className="text-amber-600 dark:text-amber-400 text-[11px] mt-2">
+                                    No se pudo guardar:{" "}
+                                    {activeTorrent.saveError}
+                                </Text>
+                            )}
                     </Card>
                 )}
 

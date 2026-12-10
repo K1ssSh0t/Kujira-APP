@@ -4,6 +4,8 @@ import {
   ScrollView,
   ActivityIndicator,
   Alert,
+  Pressable,
+  Switch,
 } from "react-native";
 import { Text } from "~/components/ui/text";
 import { Button } from "~/components/ui/button";
@@ -12,6 +14,13 @@ import { toast } from "sonner-native";
 import { useSyncStatus, useManualSync } from "~/lib/sync/hooks";
 import { clearSyncConfig } from "~/lib/sync/config";
 import { initiateMALAuth, checkBackendStatus } from "~/lib/sync/mal-client";
+import {
+  DEFAULT_TORRENT_SETTINGS,
+  TORRENT_SAVE_LOCATIONS,
+  getTorrentSettings,
+  setTorrentSettings,
+  type TorrentSettings,
+} from "~/lib/torrent-settings";
 
 export default function ConfigScreen() {
   const { config, authenticated, loading: statusLoading, reload } = useSyncStatus();
@@ -19,10 +28,25 @@ export default function ConfigScreen() {
 
   const [authenticating, setAuthenticating] = useState(false);
   const [backendReady, setBackendReady] = useState<boolean | null>(null);
+  const [torrentSettings, setTorrentSettingsState] = useState<TorrentSettings>(
+    DEFAULT_TORRENT_SETTINGS
+  );
 
   useEffect(() => {
     checkBackend();
+    getTorrentSettings().then(setTorrentSettingsState).catch(() => {});
   }, []);
+
+  const updateTorrentSettings = async (
+    patch: Partial<TorrentSettings>
+  ): Promise<void> => {
+    try {
+      const next = await setTorrentSettings(patch);
+      setTorrentSettingsState(next);
+    } catch {
+      toast.error("No se pudo guardar la configuración");
+    }
+  };
 
   const checkBackend = async () => {
     const status = await checkBackendStatus();
@@ -291,6 +315,86 @@ export default function ConfigScreen() {
           </View>
         </>
       )}
+
+      {/* Torrents: guardado del video al terminar la descarga. */}
+      <View className="bg-card p-5 rounded-[20px] mb-3 border border-border/60">
+        <Text className="text-[15px] font-bold text-foreground mb-1">
+          Torrents
+        </Text>
+        <Text className="text-[13px] leading-5 text-muted-foreground mb-3">
+          Guarda una copia del video cuando la descarga llegue al 100%, antes
+          de que se borre la caché.
+        </Text>
+
+        <View className="flex-row items-center justify-between">
+          <View className="flex-1 pr-3">
+            <Text className="text-[14px] font-semibold text-foreground">
+              Guardar video al terminar
+            </Text>
+            <Text className="text-[12px] leading-4 text-muted-foreground mt-0.5">
+              Se copia el archivo completo, sin volver a descargarlo.
+            </Text>
+          </View>
+          <Switch
+            value={torrentSettings.saveEnabled}
+            onValueChange={(value) =>
+              updateTorrentSettings({ saveEnabled: value })
+            }
+            trackColor={{ false: "#3f3f46", true: "#8B5CF6" }}
+            thumbColor="#ffffff"
+          />
+        </View>
+
+        {torrentSettings.saveEnabled && (
+          <View className="mt-4 gap-y-2">
+            <Text className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide">
+              Ubicación
+            </Text>
+            {TORRENT_SAVE_LOCATIONS.map((option) => {
+              const selected =
+                torrentSettings.saveLocation === option.value;
+              return (
+                <Pressable
+                  key={option.value}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  accessibilityLabel={`${option.label}. ${option.description}`}
+                  onPress={() =>
+                    updateTorrentSettings({ saveLocation: option.value })
+                  }
+                  className={`flex-row items-center gap-3 rounded-xl border px-3 py-2.5 ${
+                    selected
+                      ? "border-primary bg-primary/10"
+                      : "border-border/60 bg-secondary/30"
+                  }`}
+                >
+                  <View
+                    className={`w-4 h-4 rounded-full border-2 items-center justify-center ${
+                      selected ? "border-primary" : "border-muted-foreground/50"
+                    }`}
+                  >
+                    {selected && (
+                      <View className="w-2 h-2 rounded-full bg-primary" />
+                    )}
+                  </View>
+                  <View className="flex-1">
+                    <Text className="text-[13px] font-semibold text-foreground">
+                      {option.label}
+                    </Text>
+                    <Text className="text-[11px] text-muted-foreground">
+                      {option.description}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+            <Text className="text-[11px] leading-4 text-muted-foreground mt-1">
+              En Android 7-9 la primera vez se pedirá permiso de
+              almacenamiento. En Android 10+ no hace falta.
+            </Text>
+          </View>
+        )}
+      </View>
 
       {/* Updates Section: el estado vive en UpdaterProvider (global). */}
       <UpdateCard />
