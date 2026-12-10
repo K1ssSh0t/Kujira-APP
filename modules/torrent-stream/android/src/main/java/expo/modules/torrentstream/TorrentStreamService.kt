@@ -30,7 +30,7 @@ class TorrentStreamService : Service() {
             ?: "Torrent"
         startForeground(
             NOTIFICATION_ID,
-            buildNotification(this, title, "Preparando stream..."),
+            buildNotification(this, title, "Preparando descarga..."),
         )
         return START_NOT_STICKY
     }
@@ -93,11 +93,11 @@ class TorrentStreamService : Service() {
 
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Streaming de torrents",
+                "Descarga de torrents",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description =
-                    "Mantiene activo el streaming mientras reproduce el reproductor"
+                    "Mantiene la descarga activa mientras el reproductor está abierto"
                 setShowBadge(false)
             }
             manager.createNotificationChannel(channel)

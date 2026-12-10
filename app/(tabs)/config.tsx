@@ -319,7 +319,7 @@ export default function ConfigScreen() {
       {/* Torrents: guardado del video al terminar la descarga. */}
       <View className="bg-card p-5 rounded-[20px] mb-3 border border-border/60">
         <Text className="text-[15px] font-bold text-foreground mb-1">
-          Torrents
+          Descargas de torrents
         </Text>
         <Text className="text-[13px] leading-5 text-muted-foreground mb-3">
           Guarda una copia del video cuando la descarga llegue al 100%, antes
@@ -389,8 +389,8 @@ export default function ConfigScreen() {
               );
             })}
             <Text className="text-[11px] leading-4 text-muted-foreground mt-1">
-              En Android 7-9 la primera vez se pedirá permiso de
-              almacenamiento. En Android 10+ no hace falta.
+              En Android 7 a 9 se pedirá permiso de almacenamiento la primera
+              vez. En Android 10 o superior no hace falta.
             </Text>
           </View>
         )}

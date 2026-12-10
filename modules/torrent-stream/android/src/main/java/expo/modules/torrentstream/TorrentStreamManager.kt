@@ -175,7 +175,7 @@ class TorrentStreamManager(private val context: Context) {
             val fileIndex = pickVideoFile(torrentInfo)
             if (fileIndex < 0) {
                 throw IllegalStateException(
-                    "El torrent no contiene ningun archivo de video",
+                    "El torrent no contiene ningún archivo de video",
                 )
             }
 
@@ -273,14 +273,14 @@ class TorrentStreamManager(private val context: Context) {
                 phase = "buffering",
                 state = st,
                 url = st.url,
-                message = "Conectando con peers...",
+                message = "Buscando conexiones...",
             )
             emit(result)
             startPoller(st)
             return result
         } catch (t: Throwable) {
             val cancelled = stopRequested
-            val message = t.message ?: "No se pudo iniciar el torrent"
+            val message = t.message ?: "No se pudo iniciar la descarga"
             stopInternal(deleteFiles = true)
             if (cancelled) {
                 // Cancelacion (boton Detener o salida de la pantalla): no es
@@ -316,7 +316,7 @@ class TorrentStreamManager(private val context: Context) {
 
     private fun ensureNotStopped() {
         if (stopRequested) {
-            throw CancellationException("Streaming cancelado")
+            throw CancellationException("Descarga cancelada")
         }
     }
 
@@ -334,11 +334,11 @@ class TorrentStreamManager(private val context: Context) {
      * (almacenamiento propio de la app, sin permisos).
      */
     fun saveVideo(location: String? = null): MutableMap<String, Any?> {
-        val st = state ?: throw IllegalStateException("No hay un torrent activo")
+        val st = state ?: throw IllegalStateException("No hay una descarga activa")
         val th = st.torrentHandle
         if (!th.isValid() || !th.status().isFinished) {
             throw IllegalStateException(
-                "El video todavia no termino de descargarse",
+                "El video todavía no termina de descargarse",
             )
         }
 
@@ -354,7 +354,7 @@ class TorrentStreamManager(private val context: Context) {
             }
             if (saving) {
                 throw IllegalStateException(
-                    "La copia del video ya esta en curso",
+                    "La copia del video ya está en curso",
                 )
             }
             saving = true
@@ -402,7 +402,7 @@ class TorrentStreamManager(private val context: Context) {
         }
         val torrentOffset = st.fileOffset + fileOffset
         val pieceLength = st.torrentInfo.pieceLength().toLong()
-        if (pieceLength <= 0) throw IOException("Torrent invalido")
+        if (pieceLength <= 0) throw IOException("Torrent inválido")
         val piece = (torrentOffset / pieceLength).toInt()
         awaitPiece(st, piece)
     }
@@ -419,10 +419,10 @@ class TorrentStreamManager(private val context: Context) {
 
     fun formatStatusLine(st: StreamState): String {
         val th = st.torrentHandle
-        if (!th.isValid()) return "Torrent detenido"
+        if (!th.isValid()) return "Descarga detenida"
         val s = th.status()
         val pct = (s.progress() * 100).toInt()
-        return "$pct% - ${formatRate(s.downloadRate())} - ${s.numPeers()} peers"
+        return "$pct% - ${formatRate(s.downloadRate())} - ${s.numPeers()} conexiones"
     }
 
     // ---------------------------------------------------------------------
@@ -447,11 +447,11 @@ class TorrentStreamManager(private val context: Context) {
             }
             if (System.currentTimeMillis() - lastProgressAt > STALL_TIMEOUT_MS) {
                 throw IOException(
-                    "El torrent no esta recibiendo datos (sin peers?)",
+                    "El torrent no está recibiendo datos (¿sin conexiones?)",
                 )
             }
         }
-        throw IOException("Streaming detenido")
+        throw IOException("Descarga detenida")
     }
 
     /**
@@ -514,7 +514,7 @@ class TorrentStreamManager(private val context: Context) {
                             message = if (firstReady) {
                                 "Reproduciendo"
                             } else {
-                                "Buffering..."
+                                "Cargando..."
                             },
                         ),
                     )
@@ -631,14 +631,14 @@ class TorrentStreamManager(private val context: Context) {
         )
 
         val sm = session
-            ?: throw IllegalStateException("Sesion cerrada")
+            ?: throw IllegalStateException("Sesión cerrada")
         val bytes = sm.fetchMagnet(magnetUri, 45, context.cacheDir)
             ?: throw IllegalStateException(
                 "No se pudieron descargar los metadatos del magnet",
             )
         val info = TorrentInfo(bytes)
         if (!info.isValid() || info.numFiles() <= 0) {
-            throw IllegalStateException("Torrent invalido")
+            throw IllegalStateException("Torrent inválido")
         }
         return info
     }
@@ -714,7 +714,7 @@ class TorrentStreamManager(private val context: Context) {
     private fun exportVideo(st: StreamState, location: String): String {
         val source = st.filePath
         if (!source.exists() || source.length() <= 0L) {
-            throw IllegalStateException("El archivo de video no esta en disco")
+            throw IllegalStateException("El video no está en el disco")
         }
         val name = st.fileName.ifBlank { "video.${extensionOf(st.fileName)}" }
         val mime = mimeTypeOf(name)

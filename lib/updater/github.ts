@@ -138,12 +138,12 @@ export async function fetchLatestRelease(): Promise<UpdateInfo | null> {
     if (!response.ok) {
       if (response.status === 404) {
         throw new UpdaterError(
-          `No se pudieron leer los releases de ${GITHUB_REPO_FULL}. Verificá que el repositorio sea público.`,
+          `No se pudieron leer los releases de ${GITHUB_REPO_FULL}. Verifica que el repositorio sea público.`,
         );
       }
       if (response.status === 403) {
         throw new UpdaterError(
-          "GitHub limitó temporalmente las consultas. Probá de nuevo más tarde.",
+          "GitHub limitó temporalmente las consultas. Prueba de nuevo más tarde.",
         );
       }
       throw new UpdaterError(
@@ -195,7 +195,7 @@ export async function fetchLatestRelease(): Promise<UpdateInfo | null> {
     const name = (error as { name?: string } | null)?.name;
     if (name === "AbortError") {
       throw new UpdaterError(
-        "La consulta a GitHub tardó demasiado. Revisá tu conexión.",
+        "La consulta a GitHub tardó demasiado. Revisa tu conexión.",
       );
     }
 

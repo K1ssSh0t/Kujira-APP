@@ -71,7 +71,7 @@ class TorrentStreamModule : Module() {
                 } catch (t: Throwable) {
                     promise.reject(
                         "ERR_TORRENT_START",
-                        t.message ?: "No se pudo iniciar el streaming",
+                        t.message ?: "No se pudo iniciar la descarga",
                         t,
                     )
                 }
@@ -83,7 +83,7 @@ class TorrentStreamModule : Module() {
             if (target == null) {
                 promise.reject(
                     "ERR_TORRENT_SAVE",
-                    "No hay un torrent activo",
+                    "No hay una descarga activa",
                     null,
                 )
                 return@AsyncFunction

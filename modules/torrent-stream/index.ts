@@ -102,7 +102,7 @@ export async function startTorrent(
     options: StartTorrentOptions,
 ): Promise<TorrentStreamStatus> {
     if (!nativeModule) {
-        throw new Error("Torrent streaming no esta disponible en esta version");
+        throw new Error("La descarga de torrents no está disponible en esta versión");
     }
     return nativeModule.start(options);
 }
@@ -121,7 +121,7 @@ export async function saveTorrentVideo(
     location?: TorrentSaveLocation,
 ): Promise<SavedTorrentVideo> {
     if (!nativeModule) {
-        throw new Error("Torrent streaming no esta disponible en esta version");
+        throw new Error("La descarga de torrents no está disponible en esta versión");
     }
     return nativeModule.saveVideo(location);
 }

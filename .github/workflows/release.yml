@@ -85,7 +85,7 @@ jobs:
 
           VERSION="${VERSION#v}"
           if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "Versión inválida: '$VERSION'. Usá el formato X.Y.Z."
+            echo "Versión inválida: '$VERSION'. Usa el formato X.Y.Z."
             exit 1
           fi
 
@@ -274,7 +274,7 @@ jobs:
             APK de Android generado automáticamente.
 
             - `versionCode`: ${{ needs.build.outputs.version_code }}
-            - Instalación: descargá el APK y confirmá la instalación en Android.
+            - Instalación: descarga el APK y confirma la instalación en Android.
           files: kujira-app-v${{ needs.build.outputs.version }}.apk
           draft: false
           prerelease: false

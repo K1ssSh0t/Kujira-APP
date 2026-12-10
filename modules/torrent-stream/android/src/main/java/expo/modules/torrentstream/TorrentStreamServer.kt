@@ -23,12 +23,12 @@ class TorrentStreamServer(
         val token = session.parameters["token"]?.firstOrNull()
         val state = manager.currentState()
         if (state == null || token != state.token || !manager.isTokenActive(token)) {
-            return text(Response.Status.FORBIDDEN, "stream no activo")
+            return text(Response.Status.FORBIDDEN, "descarga no activa")
         }
 
         val total = state.fileSize
         if (total <= 0) {
-            return text(Response.Status.INTERNAL_ERROR, "archivo vacio")
+            return text(Response.Status.INTERNAL_ERROR, "archivo vacío")
         }
 
         var start = 0L
@@ -44,7 +44,7 @@ class TorrentStreamServer(
         if (start < 0 || start >= total || start > end) {
             val response = text(
                 Response.Status.RANGE_NOT_SATISFIABLE,
-                "range invalido",
+                "Rango inválido",
             )
             response.addHeader("Content-Range", "bytes */$total")
             return response

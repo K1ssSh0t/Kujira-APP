@@ -158,11 +158,79 @@ export default function EpisodeScreen() {
     const [activeTorrent, setActiveTorrent] =
         React.useState<TorrentStreamStatus | null>(null);
 
+    // Al cerrar el reproductor externo volvemos a la app: ahi se corta la
+    // descarga. Si hay una copia en curso, se espera a que termine.
+    const externalPlayerLaunchedAtRef = React.useRef(0);
+    const autoSaveRequestedRef = React.useRef(false);
+    const pendingTorrentStopRef = React.useRef(false);
+    const internalTorrentRef = React.useRef(false);
+
+    const finishTorrentAfterPlayback = async () => {
+        let status: TorrentStreamStatus | null = null;
+        try {
+            status = await getTorrentStatus();
+        } catch {
+            status = null;
+        }
+        if (!status?.active) {
+            setActiveTorrent(null);
+            return;
+        }
+
+        // No borrar la cache mientras el modulo copia el video.
+        const waitingForSave =
+            status.saving ||
+            (status.done &&
+                autoSaveRequestedRef.current &&
+                !status.savedPath &&
+                !status.saveError);
+        if (waitingForSave) {
+            pendingTorrentStopRef.current = true;
+            return;
+        }
+
+        // Si fallo el guardado, dejamos la tarjeta para poder reintentar.
+        if (
+            status.done &&
+            autoSaveRequestedRef.current &&
+            !status.savedPath &&
+            status.saveError
+        ) {
+            pendingTorrentStopRef.current = false;
+            return;
+        }
+
+        pendingTorrentStopRef.current = false;
+        await stopTorrent().catch(() => {});
+        setActiveTorrent(null);
+    };
+
+    const closeInternalPlayer = () => {
+        setVideoPlayerVisible(false);
+        setVideoSource(null);
+        if (internalTorrentRef.current) {
+            internalTorrentRef.current = false;
+            void finishTorrentAfterPlayback();
+        }
+    };
+
     React.useEffect(() => {
         const subscription = addTorrentStatusListener((status) => {
             setActiveTorrent(status.active ? status : null);
-            if (status.active && status.message) {
+            if (!status.active) {
+                pendingTorrentStopRef.current = false;
+                return;
+            }
+            if (status.message) {
                 setTorrentMessage(status.message);
+            }
+
+            if (pendingTorrentStopRef.current && !status.saving) {
+                if (!autoSaveRequestedRef.current || status.savedPath) {
+                    pendingTorrentStopRef.current = false;
+                    stopTorrent().catch(() => {});
+                    setActiveTorrent(null);
+                }
             }
         });
         return () => subscription.remove();
@@ -172,19 +240,34 @@ export default function EpisodeScreen() {
         const refresh = () => {
             getTorrentStatus()
                 .then((status) => {
-                    if (status.active) setActiveTorrent(status);
+                    setActiveTorrent(status.active ? status : null);
                 })
                 .catch(() => {});
         };
 
         refresh();
-        // Al volver de mpv/VLC refrescamos progreso y peers.
+
+        // Al volver de mpv/VLC damos por cerrado el reproductor y liberamos la
+        // descarga. Un regreso en menos de 2 s suele ser un intento fallido o
+        // el selector cancelado, asi que solo refrescamos.
         const appStateSub = AppState.addEventListener("change", (state) => {
-            if (state === "active") refresh();
+            if (state !== "active") return;
+
+            const launchedAt = externalPlayerLaunchedAtRef.current;
+            if (launchedAt > 0 && Date.now() - launchedAt > 2000) {
+                externalPlayerLaunchedAtRef.current = 0;
+                void finishTorrentAfterPlayback();
+                return;
+            }
+            refresh();
         });
 
         return () => {
             appStateSub.remove();
+            externalPlayerLaunchedAtRef.current = 0;
+            pendingTorrentStopRef.current = false;
+            autoSaveRequestedRef.current = false;
+            internalTorrentRef.current = false;
             // Al salir del episodio liberamos libtorrent, el servidor y la cache.
             stopTorrent().catch(() => {});
         };
@@ -259,7 +342,7 @@ export default function EpisodeScreen() {
                 }
             } catch (e) {
                 console.error("[Episode] fetch error", e);
-                setError("Failed to fetch episode details");
+                setError("No se pudieron cargar los detalles del episodio");
             } finally {
                 setLoading(false);
             }
@@ -395,6 +478,7 @@ export default function EpisodeScreen() {
                 });
                 return;
             }
+            internalTorrentRef.current = false;
             setVideoSource({ uri: url, headers: { Referer: referer } });
             setVideoPlayerVisible(true);
         } catch (e) {
@@ -495,15 +579,22 @@ export default function EpisodeScreen() {
             details?.numberEpisode ?? ""
         }`.trim();
 
-        const launch = (packageName?: string) =>
-            IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-                data: playUrl,
-                type: "video/*",
-                ...(packageName ? { packageName } : {}),
-                extra: { title },
-            });
+        const launch = (packageName?: string) => {
+            externalPlayerLaunchedAtRef.current = Date.now();
+            return IntentLauncher.startActivityAsync(
+                "android.intent.action.VIEW",
+                {
+                    data: playUrl,
+                    type: "video/*",
+                    ...(packageName ? { packageName } : {}),
+                    extra: { title },
+                },
+            );
+        };
 
         const fallbackToInternal = () => {
+            externalPlayerLaunchedAtRef.current = 0;
+            internalTorrentRef.current = true;
             setVideoSource({ uri: playUrl });
             setVideoPlayerVisible(true);
         };
@@ -534,7 +625,7 @@ export default function EpisodeScreen() {
         if (granted === PermissionsAndroid.RESULTS.GRANTED) return true;
         toast.error("Permiso denegado", {
             description:
-                "Sin permiso de almacenamiento elegí 'Carpeta de la app' en Configuración.",
+                "Sin permiso de almacenamiento, elige 'Carpeta de la app' en Configuración.",
         });
         return false;
     };
@@ -562,6 +653,9 @@ export default function EpisodeScreen() {
             const canAutoSave = torrentSettings.saveEnabled
                 ? await ensureSavePermission(torrentSettings.saveLocation)
                 : false;
+            autoSaveRequestedRef.current = canAutoSave;
+            pendingTorrentStopRef.current = false;
+            internalTorrentRef.current = false;
             const status = await startTorrent({
                 magnet: server.url,
                 torrentUrl: server.source,
@@ -581,7 +675,7 @@ export default function EpisodeScreen() {
         } catch (e) {
             console.error("[TorrentPlay] error", e);
             const message = e instanceof Error ? e.message : String(e);
-            toast.error("No se pudo iniciar el streaming", {
+            toast.error("No se pudo iniciar la descarga", {
                 description: message,
             });
         } finally {
@@ -636,7 +730,7 @@ export default function EpisodeScreen() {
         return (
             <View className="flex-1 justify-center items-center bg-background px-8">
                 <Text className="text-destructive text-center text-[15px]">
-                    {error || "Could not load details"}
+                    {error || "No se pudieron cargar los detalles"}
                 </Text>
             </View>
         );
@@ -723,12 +817,12 @@ export default function EpisodeScreen() {
                                 ? ` · ${formatRate(activeTorrent.downloadRate)}`
                                 : ""}
                             {activeTorrent.peers != null
-                                ? ` · ${activeTorrent.peers} peers`
+                                ? ` · ${activeTorrent.peers} conexiones`
                                 : ""}
                         </Text>
                         <Text className="text-muted-foreground text-[11px] mt-0.5">
                             {activeTorrent.phase === "buffering"
-                                ? "Buffering..."
+                                ? "Cargando..."
                                 : activeTorrent.phase === "streaming"
                                   ? "Reproduciendo"
                                   : activeTorrent.message ?? ""}
@@ -928,7 +1022,7 @@ export default function EpisodeScreen() {
                                                 size={18}
                                                 className="text-primary-foreground"
                                             />
-                                            <Text>Streaming local (mpv/VLC)</Text>
+                                            <Text>Reproducir con mpv/VLC</Text>
                                         </Button>
                                     )}
                                     <Button
@@ -954,8 +1048,8 @@ export default function EpisodeScreen() {
                                     </Button>
                                     {!isTorrentStreamAvailable && (
                                         <Text className="text-xs text-amber-600 dark:text-amber-400 text-center mt-3 leading-4">
-                                            Esta versión no incluye el módulo de
-                                            streaming; se abrirá el magnet en tu
+                                            Esta versión no incluye la descarga
+                                            interna; se abrirá el magnet en tu
                                             cliente.
                                         </Text>
                                     )}
@@ -1015,14 +1109,14 @@ export default function EpisodeScreen() {
                     <View className="bg-card p-6 rounded-[24px] w-full max-w-sm border border-border/60 items-center">
                         <ActivityIndicator size="large" color="#8B5CF6" />
                         <Text className="text-foreground text-[16px] font-extrabold mt-4">
-                            Preparando torrent
+                            Preparando descarga
                         </Text>
                         <Text className="text-muted-foreground text-center text-[13px] mt-1 leading-5">
                             {torrentMessage ||
-                                "Obteniendo metadatos y buscando peers…"}
+                                "Obteniendo metadatos y buscando conexiones…"}
                         </Text>
                         <Text className="text-muted-foreground/70 text-center text-[11px] mt-3 leading-4">
-                            La descarga continua en segundo plano mientras el
+                            La descarga continúa en segundo plano mientras el
                             reproductor está abierto.
                         </Text>
                         <Button
@@ -1043,10 +1137,7 @@ export default function EpisodeScreen() {
 
             <Modal
                 visible={videoPlayerVisible}
-                onRequestClose={() => {
-                    setVideoPlayerVisible(false);
-                    setVideoSource(null);
-                }}
+                onRequestClose={closeInternalPlayer}
                 supportedOrientations={["portrait", "landscape"]}
             >
                 <View className="flex-1 bg-black justify-center">
@@ -1063,6 +1154,7 @@ export default function EpisodeScreen() {
                             onProgress={(d) => {
                                 currentTimeRef.current = d.currentTime;
                             }}
+                            onEnd={closeInternalPlayer}
                             onLoadStart={() => setIsBuffering(true)}
                             onLoad={() => setIsBuffering(false)}
                             onBuffer={({ isBuffering: b }) =>
@@ -1076,8 +1168,7 @@ export default function EpisodeScreen() {
                                     description:
                                         "Prueba otro servidor o el modo externo",
                                 });
-                                setVideoPlayerVisible(false);
-                                setVideoSource(null);
+                                closeInternalPlayer();
                             }}
                         />
                     )}
@@ -1129,10 +1220,7 @@ export default function EpisodeScreen() {
 
                                 <TouchableOpacity
                                     className="bg-black/60 border border-white/15 rounded-full p-2.5"
-                                    onPress={() => {
-                                        setVideoPlayerVisible(false);
-                                        setVideoSource(null);
-                                    }}
+                                    onPress={closeInternalPlayer}
                                 >
                                     <X size={20} color="white" />
                                 </TouchableOpacity>

@@ -35,7 +35,7 @@ export const TORRENT_SAVE_LOCATIONS: {
   {
     value: "app",
     label: "Carpeta de la app",
-    description: "Sin permisos - privada de la app",
+    description: "Sin permisos; solo se ve desde la app",
   },
 ];
 

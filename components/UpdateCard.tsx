@@ -282,7 +282,7 @@ export function UpdateCard() {
         <View className="flex-row items-center gap-2 mt-3">
           <CheckCircle2 size={16} color="#22C55E" />
           <Text className="text-[12px] text-green-600 dark:text-green-400">
-            Ya tenés la última versión publicada.
+            Ya tienes la última versión publicada.
           </Text>
         </View>
       )}
@@ -292,7 +292,7 @@ export function UpdateCard() {
           <View className="flex-row items-center gap-2">
             <CheckCircle2 size={16} color="#22C55E" />
             <Text className="flex-1 text-[12px] text-green-600 dark:text-green-400">
-              APK descargado. Confirmá la instalación en Android.
+              APK descargado. Confirma la instalación en Android.
             </Text>
           </View>
           {!error && (

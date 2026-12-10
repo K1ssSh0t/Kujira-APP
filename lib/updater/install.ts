@@ -165,7 +165,7 @@ export async function downloadUpdateApk(
   } catch (error) {
     await removePartialAndDestination();
     throw new InstallError(
-      "No se pudo descargar la actualización. Revisá tu conexión e intentá de nuevo.",
+      "No se pudo descargar la actualización. Revisa tu conexión e intenta de nuevo.",
       { cause: error },
     );
   }

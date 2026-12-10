@@ -480,7 +480,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
         setPhase("available");
         toast.info(`Actualización disponible: v${latest.version}`, {
           description:
-            "Se instala con la confirmación de Android. También podés manejarla desde Config.",
+            "Se instala con la confirmación de Android. También puedes manejarla desde Config.",
         });
 
         await maybeAutoDownload(latest);
@@ -524,7 +524,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
       installLaunchedRef.current = releaseRef.current?.tag ?? null;
       const installPromise = installUpdateApk(path);
       toast.info("Abriendo instalador", {
-        description: "Confirmá la instalación para actualizar Kujira.",
+        description: "Confirma la instalación para actualizar Kujira.",
       });
       await installPromise;
       setError(null);
@@ -540,7 +540,7 @@ export function UpdaterProvider({ children }: { children: React.ReactNode }) {
 
       Alert.alert(
         "No se pudo abrir el instalador",
-        `${message}\n\nSi Android bloquea la instalación, activá "Instalar apps desconocidas" para Kujira y volvé a intentar.`,
+        `${message}\n\nSi Android bloquea la instalación, activa "Instalar apps desconocidas" para Kujira y vuelve a intentar.`,
         [
           { text: "Cancelar", style: "cancel" },
           {
