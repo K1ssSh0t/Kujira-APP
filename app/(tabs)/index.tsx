@@ -15,7 +15,8 @@ import { Button } from "~/components/ui/button";
 import { Info, WifiOff } from "~/lib/icons/lucide";
 import { Clapperboard } from "lucide-react-native";
 import { useRouter } from "expo-router";
-import { ProviderSelector, Provider } from "~/components/ProviderSelector";
+import { ProviderSelector } from "~/components/ProviderSelector";
+import { useProvider, Provider } from "~/lib/provider";
 import { getCache, setCache } from "~/lib/cache";
 
 const API_URLS: Record<Provider, string> = {
@@ -85,10 +86,11 @@ function SkeletonPoster() {
 
 export default function Screen() {
     const router = useRouter();
-    const [provider, setProvider] = React.useState<Provider>("tioanime");
+    const { provider, setProvider, hydrated } = useProvider();
     const [data, setData] = React.useState<Anime[]>([]);
     const [loading, setLoading] = React.useState(true);
     const [error, setError] = React.useState<string | null>(null);
+    const [retryKey, setRetryKey] = React.useState(0);
     const { scrollHandler, headerStyle, onHeaderLayout, reset } =
         useHideOnScroll(60);
 
@@ -97,6 +99,7 @@ export default function Screen() {
     }, [provider, reset]);
 
     React.useEffect(() => {
+        if (!hydrated) return;
         const fetchData = async () => {
             setLoading(true);
             setError(null);
@@ -149,7 +152,7 @@ export default function Screen() {
         };
 
         fetchData();
-    }, [provider]);
+    }, [provider, hydrated, retryKey]);
 
     const handleInfoPress = (anime: Anime) => {
         const animeUrlSlug =
@@ -272,7 +275,7 @@ export default function Screen() {
                     <Text className="text-muted-foreground text-center text-[15px] leading-6">
                         {error}
                     </Text>
-                    <Button onPress={() => setProvider((p) => p)} className="h-12 rounded-2xl px-6">
+                    <Button onPress={() => setRetryKey((k) => k + 1)} className="h-12 rounded-2xl px-6">
                         <Text>Reintentar</Text>
                     </Button>
                 </View>

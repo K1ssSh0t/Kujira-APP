@@ -49,3 +49,155 @@ Objetivo: correr el torrent dentro de la app, exponer `http://127.0.0.1:PORT/str
 > Nota de repo: `.gitignore` tenía `android/` sin anclar y también ignoraba
 > `modules/*/android`; se cambió a `/android/` para que las fuentes nativas de
 > los módulos se puedan commitear (sin esto, el build de CI no las tendría).
+
+## Pendiente: selector de archivos para packs/batches de Nyaa
+
+### Problema
+
+Cuando el release es un **pack de temporada** (`01–12`, batch, etc.), el
+torrent contiene varios videos. Hoy la app no muestra cuáles son: el módulo
+nativo elige **el archivo de video más grande** y reproduce ese.
+
+- `modules/torrent-stream/android/.../TorrentStreamManager.kt` →
+  `pickVideoFile()` recorre los archivos, se queda con el video de mayor
+  tamaño y marca el resto con `Priority.IGNORE`.
+- Resultado: al dar play a un pack puede abrirse cualquier episodio (el que
+  más pesa), no necesariamente el E01 ni el que el usuario quiere.
+- El CLI ya resuelve esto: `Kujira-CLI/torrent.go` → `pickVideoFile()` ordena
+  por tamaño y, si hay más de un video, muestra un selector
+  (`El torrent contiene varios videos. ¿Cuál reproducir?`).
+- En iOS o builds sin el módulo nativo, `openMagnet()` abre Flud/LibreTorrent/
+  qBittorrent y el cliente externo ya muestra la lista de archivos. Ese camino
+  no hay que tocarlo.
+
+### Datos que ya expone la API
+
+`GET /nyaa/episode/:id` devuelve, además de `servers[]`:
+
+```json
+{
+  "release": { "isBatch": true, "...": "..." },
+  "files": [
+    { "name": "[Grupo] Serie - 01.mkv", "size": "1.2 GiB", "sizeBytes": 1288490188 }
+  ]
+}
+```
+
+- `release.isBatch` indica que el release pedido es un pack.
+- `files[]` es la lista de archivos **del release pedido** (`:id`).
+- Ojo: `servers[]` puede incluir packs de otros grupos para el mismo batch;
+  `files[]` no necesariamente corresponde a la variante seleccionada. Si se
+  quiere ser exacto por variante, primero agregar `id` a `NyaaServer` en el
+  Worker y consultar `GET /nyaa/release/:id` para esa variante.
+
+### Opción recomendada: selector en la app + archivo elegido en el módulo nativo
+
+**Objetivo**: si el torrent tiene más de un video, mostrar una lista y
+reproducir solo el archivo elegido, sin descargar el pack completo.
+
+#### 1. Tipos de la app (`app/episode.tsx`)
+
+- Extender `Server` con `id?: string` e `isBatch?: boolean` (si el Worker
+  agrega `id`; mientras tanto usar `details.release.isBatch`).
+- Extender `EpisodeDetails` con:
+  ```ts
+  files?: { name: string; size: string; sizeBytes: number }[];
+  release?: { isBatch?: boolean; infoHash?: string };
+  ```
+
+#### 2. UI (`app/episode.tsx`)
+
+- En `handleServerPress(server)`, si `server.isBatch` o
+  `details.release?.isBatch`, abrir un modal de selección de archivo en vez
+  del modal de opciones normal.
+- Listar solo extensiones de video (`.mkv`, `.mp4`, `.avi`, `.webm`, `.m4v`,
+  `.ts`, `.m2ts`, `.mov`, `.flv`), ordenadas naturalmente por nombre
+  (`localeCompare` con `{ numeric: true }`) y mostrando nombre + tamaño.
+- Al elegir:
+  - llamar a `startTorrent({ magnet, torrentUrl, title, fileName })`;
+  - guardar `fileName` en el estado para mostrarlo en la tarjeta “Torrent
+    activo”;
+  - recién ahí registrar el historial y abrir el reproductor.
+- Si el usuario cancela: cerrar el modal, no iniciar torrent y no agregar
+  historial.
+- Si el pack tiene un solo video, no mostrar selector: reproducir directo.
+- Si no hay módulo nativo, mantener `openMagnet(server.url)`.
+
+#### 3. Módulo nativo (`modules/torrent-stream`)
+
+Mínimo necesario:
+
+- Agregar `fileName?: string` a `StartTorrentOptions` (`index.ts`) y a las
+  opciones nativas (`TorrentStreamModule.kt` / `TorrentStreamManager.kt`).
+- Cambiar `pickVideoFile(torrentInfo)` para que reciba un nombre preferido:
+  - normalizar separadores (`/` vs `\`);
+  - buscar coincidencia exacta por ruta y, si no, por `basename`;
+  - si no coincide, caer al comportamiento actual (video más grande) y
+    avisar en el status/error para que la app no finja que eligió bien.
+- Mantener `Priority.IGNORE` para todos los archivos salvo el elegido; así se
+  sigue descargando solo ese video, no el pack completo.
+
+Mejora opcional (más robusta, sin depender de `files[]`):
+
+- Agregar un método nativo `listVideos({ magnet, torrentUrl })` que devuelva
+  `{ index, name, size }[]` después de obtener metadata.
+- O devolver en `startTorrent` un estado `phase: "selecting"` con `files[]`,
+  dejar la sesión abierta y agregar `selectTorrentFile(index)` para continuar.
+- Esto evita el problema de que `files[]` del endpoint sea de otra variante y
+  permite que el selector coincida exactamente con el torrent elegido.
+
+### Alternativa rápida (solo app, sin tocar el módulo nativo)
+
+- Usar `details.files` directamente para mostrar el selector y pasar el
+  `fileName` al módulo nativo.
+- Requiere que el release pedido (`:id`) sea el mismo `server` elegido. Si el
+  usuario elige otro pack del mismo episodio, puede fallar la coincidencia.
+- Sirve como primer paso, pero la opción recomendada es que el módulo nativo
+  sea la fuente de verdad de los archivos.
+
+### Criterios de aceptación
+
+- [ ] Pack con 12 episodios: al dar play se ve la lista de los 12 y se puede
+      elegir, por ejemplo, el E05.
+- [ ] Se reproduce el archivo elegido, no el más grande.
+- [ ] Solo se descargan las piezas de ese archivo (el pack completo no).
+- [ ] La tarjeta “Torrent activo” muestra el nombre del archivo elegido.
+- [ ] “Guardar video” guarda ese archivo, no todo el pack.
+- [ ] Cancelar el selector no inicia torrent ni deja caché.
+- [ ] Pack de un solo video: reproduce directo, sin selector.
+- [ ] Pack con extras (`NCOP`, `NCED`, samples): se listan solo videos y se
+      puede distinguir el episodio.
+- [ ] Sin módulo nativo / iOS: sigue abriendo el magnet en el cliente externo.
+- [ ] Volver del reproductor detiene el torrent y limpia
+      `cacheDir/torrents/<infoHash>`.
+- [ ] `tsc` y build Android sin errores.
+
+### Archivos a tocar
+
+- `app/episode.tsx`: tipos, modal de archivos, flujo de play.
+- `modules/torrent-stream/index.ts`: `StartTorrentOptions.fileName`.
+- `modules/torrent-stream/android/src/main/java/expo/modules/torrentstream/TorrentStreamManager.kt`:
+  selección por nombre y prioridades.
+- `modules/torrent-stream/android/src/main/java/expo/modules/torrentstream/TorrentStreamModule.kt`:
+  pasar la nueva opción.
+- `todo.md`: marcar esta sección cuando esté probada en el teléfono.
+
+### Referencia
+
+- CLI resuelto: `Kujira-CLI/torrent.go` → `pickVideoFile()`.
+- API: `Kujira/docs/nyaa.md` → `GET /nyaa/episode/:id` (`release.isBatch`,
+  `files[]`).
+- Worker: `Kujira/src/scrapers/anime/nyaa/nyaa.ts` → `GetEpisodeDetails()`
+  devuelve `files` del release pedido.
+
+
+
+
+
+## Proveedor seleccionado compartido y persistente
+
+- [x] Contexto global `lib/provider.tsx` (`ProviderProvider` / `useProvider`) montado en `app/_layout.tsx`.
+- [x] Persistencia en `AsyncStorage` (`kujira-selected-provider`, y `localStorage` en web), con validación del valor guardado.
+- [x] Latest (`app/(tabs)/index.tsx`) y Search (`app/(tabs)/search.tsx`) usan el mismo estado: cambiar el proveedor en una pestaña se refleja en la otra.
+- [x] Al cambiar el proveedor desde otra pestaña, Search limpia resultados/búsqueda para no mostrar datos del proveedor anterior.
+- [ ] Probar en el teléfono: cambiar proveedor en Latest, ir a Search y ver el mismo; cerrar y reabrir la app y verificar que se conserva.

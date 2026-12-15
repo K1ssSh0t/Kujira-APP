@@ -12,7 +12,8 @@ import { Text } from "~/components/ui/text";
 import { useRouter } from "expo-router";
 import { Search, SearchX } from "lucide-react-native";
 import { useColorScheme } from "~/lib/useColorScheme";
-import { ProviderSelector, Provider } from "~/components/ProviderSelector";
+import { ProviderSelector } from "~/components/ProviderSelector";
+import { useProvider, Provider } from "~/lib/provider";
 import { getCache, setCache } from "~/lib/cache";
 
 const BASE_API_URL = "https://kujira.unusualoticramo.workers.dev";
@@ -41,7 +42,7 @@ function getImageSource(uri: string, provider: Provider) {
 
 export default function Screen() {
     const router = useRouter();
-    const [provider, setProvider] = React.useState<Provider>("tioanime");
+    const { provider, setProvider } = useProvider();
     const [search, setSearch] = React.useState("");
     const [results, setResults] = React.useState<Anime[]>([]);
     const [loading, setLoading] = React.useState(false);
@@ -55,6 +56,17 @@ export default function Screen() {
         setSearch("");
         reset();
     };
+
+    // Si el proveedor cambia desde otra pestaña, limpiar resultados viejos.
+    const previousProvider = React.useRef(provider);
+    React.useEffect(() => {
+        if (previousProvider.current !== provider) {
+            previousProvider.current = provider;
+            setResults([]);
+            setSearch("");
+            reset();
+        }
+    }, [provider, reset]);
 
     const handleSearch = async () => {
         const query = search.trim();

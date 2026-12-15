@@ -12,6 +12,7 @@ import { PortalHost } from '@rn-primitives/portal';
 import { ThemeToggle } from '~/components/ThemeToggle';
 import { setAndroidNavigationBar } from '~/lib/android-navigation-bar';
 import { UpdaterProvider } from '~/lib/updater/useUpdater';
+import { ProviderProvider } from '~/lib/provider';
 import { Toaster } from 'sonner-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
@@ -69,7 +70,9 @@ export default function RootLayout() {
       <OledProvider>
         {/* Global: el chequeo/descarga sigue aunque el usuario no esté en Config. */}
         <UpdaterProvider>
-          <RootLayoutContent />
+          <ProviderProvider>
+            <RootLayoutContent />
+          </ProviderProvider>
         </UpdaterProvider>
       </OledProvider>
     </GestureHandlerRootView>

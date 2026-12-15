@@ -11,21 +11,9 @@ import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 import { ChevronDown } from "lucide-react-native";
 import { useColorScheme } from "~/lib/useColorScheme";
+import { PROVIDERS, Provider } from "~/lib/provider";
 
-export type Provider =
-    | "tioanime"
-    | "animeflv"
-    | "animeav1"
-    | "monoschinos"
-    | "nyaa";
-
-const PROVIDERS: { id: Provider; name: string }[] = [
-    { id: "tioanime", name: "TioAnime" },
-    { id: "animeflv", name: "AnimeFLV" },
-    { id: "animeav1", name: "AnimeAV1" },
-    { id: "monoschinos", name: "Monoschinos" },
-    { id: "nyaa", name: "Nyaa · Erai-raws" },
-];
+export type { Provider } from "~/lib/provider";
 
 interface ProviderSelectorProps {
     provider: Provider;
