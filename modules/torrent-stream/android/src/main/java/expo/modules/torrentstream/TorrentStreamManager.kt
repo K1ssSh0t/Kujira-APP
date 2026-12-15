@@ -102,6 +102,10 @@ class TorrentStreamManager(private val context: Context) {
     @Volatile
     private var saveError: String? = null
 
+    /** Aviso cuando el archivo pedido no existe y se cae al video mas grande. */
+    @Volatile
+    private var selectionWarning: String? = null
+
     @Volatile
     private var saving = false
 
@@ -122,6 +126,7 @@ class TorrentStreamManager(private val context: Context) {
         title: String?,
         saveOnComplete: Boolean = false,
         saveLocation: String? = null,
+        fileName: String? = null,
     ): MutableMap<String, Any?> {
         stopInternal(deleteFiles = true)
         stopping = false
@@ -131,6 +136,7 @@ class TorrentStreamManager(private val context: Context) {
         this.saveLocation = normalizeLocation(saveLocation)
         savedPath = null
         saveError = null
+        selectionWarning = null
         saving = false
 
         val magnetUri = magnet?.trim().orEmpty()
@@ -172,7 +178,8 @@ class TorrentStreamManager(private val context: Context) {
             val torrentInfo = loadTorrentInfo(magnetUri, torrentUrl)
             ensureNotStopped()
 
-            val fileIndex = pickVideoFile(torrentInfo)
+            val pick = pickVideoFile(torrentInfo, fileName)
+            val fileIndex = pick.index
             if (fileIndex < 0) {
                 throw IllegalStateException(
                     "El torrent no contiene ningún archivo de video",
@@ -183,6 +190,11 @@ class TorrentStreamManager(private val context: Context) {
             // comparte con archivos vecinos se fuerzan luego con prioridad de
             // pieza para que puedan completarse.
             val files = torrentInfo.files()
+            if (!fileName.isNullOrBlank() && !pick.matchedPreferred) {
+                selectionWarning =
+                    "El archivo elegido no está en el torrent; se usará " +
+                        files.fileName(fileIndex)
+            }
             val firstPiece = files.pieceIndexAtFile(fileIndex)
             val lastPiece = files.lastPieceIndexAtFile(fileIndex)
             val priorities = Array(torrentInfo.numFiles()) { index ->
@@ -584,6 +596,7 @@ class TorrentStreamManager(private val context: Context) {
         lastDeadlinePiece = -1
         savedPath = null
         saveError = null
+        selectionWarning = null
         saving = false
 
         if (currentHandle != null && currentSession != null) {
@@ -672,8 +685,64 @@ class TorrentStreamManager(private val context: Context) {
         }
     }
 
-    private fun pickVideoFile(torrentInfo: TorrentInfo): Int {
+    private data class VideoPick(val index: Int, val matchedPreferred: Boolean)
+
+    private fun normalizeTorrentPath(value: String): String =
+        value.replace('\\', '/').trimStart('/')
+
+    private fun baseNameOf(value: String): String {
+        val normalized = normalizeTorrentPath(value)
+        val slash = normalized.lastIndexOf('/')
+        return if (slash >= 0) normalized.substring(slash + 1) else normalized
+    }
+
+    private fun pickVideoFile(
+        torrentInfo: TorrentInfo,
+        preferredName: String?,
+    ): VideoPick {
         val files = torrentInfo.files()
+        val preferred = preferredName
+            ?.trim()
+            ?.replace('\\', '/')
+            ?.trimStart('/')
+            ?.takeIf { it.isNotEmpty() }
+
+        if (preferred != null) {
+            val preferredLower = preferred.lowercase()
+            val preferredBase = baseNameOf(preferred).lowercase()
+
+            // 1. Coincidencia exacta por ruta relativa completa.
+            for (index in 0 until torrentInfo.numFiles()) {
+                if (files.padFileAt(index)) continue
+                val size = files.fileSize(index)
+                if (size <= 0) continue
+                val path = normalizeTorrentPath(files.filePath(index))
+                val name = normalizeTorrentPath(files.fileName(index))
+                if ((path.lowercase() == preferredLower ||
+                        name.lowercase() == preferredLower) &&
+                    isVideoFile(path.ifEmpty { name })
+                ) {
+                    return VideoPick(index, true)
+                }
+            }
+
+            // 2. Coincidencia por nombre base (por si el torrent usa otra carpeta).
+            for (index in 0 until torrentInfo.numFiles()) {
+                if (files.padFileAt(index)) continue
+                val size = files.fileSize(index)
+                if (size <= 0) continue
+                val path = normalizeTorrentPath(files.filePath(index))
+                val name = normalizeTorrentPath(files.fileName(index))
+                val pathBase = baseNameOf(path).lowercase()
+                val nameBase = baseNameOf(name).lowercase()
+                if ((pathBase == preferredBase || nameBase == preferredBase) &&
+                    isVideoFile(path.ifEmpty { name })
+                ) {
+                    return VideoPick(index, true)
+                }
+            }
+        }
+
         var best = -1
         var bestSize = -1L
 
@@ -686,7 +755,7 @@ class TorrentStreamManager(private val context: Context) {
                 bestSize = size
             }
         }
-        if (best >= 0) return best
+        if (best >= 0) return VideoPick(best, preferred == null)
 
         // Fallback: el archivo mas grande que no sea pad.
         for (index in 0 until torrentInfo.numFiles()) {
@@ -697,7 +766,7 @@ class TorrentStreamManager(private val context: Context) {
                 bestSize = size
             }
         }
-        return best
+        return VideoPick(best, preferred == null)
     }
 
     private fun normalizeLocation(value: String?): String = when (value) {
@@ -900,6 +969,7 @@ class TorrentStreamManager(private val context: Context) {
             map["saving"] = saving
             savedPath?.let { map["savedPath"] = it }
             saveError?.let { map["saveError"] = it }
+            selectionWarning?.let { map["selectionWarning"] = it }
         }
         return map
     }

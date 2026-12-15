@@ -54,6 +54,7 @@ class TorrentStreamModule : Module() {
             val magnet = options["magnet"] as? String
             val torrentUrl = options["torrentUrl"] as? String
             val title = options["title"] as? String
+            val fileName = options["fileName"] as? String
             val saveOnComplete = options["saveOnComplete"] as? Boolean ?: false
             val saveLocation = options["saveLocation"] as? String
 
@@ -66,6 +67,7 @@ class TorrentStreamModule : Module() {
                             title,
                             saveOnComplete,
                             saveLocation,
+                            fileName,
                         ),
                     )
                 } catch (t: Throwable) {

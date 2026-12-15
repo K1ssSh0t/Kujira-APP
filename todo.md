@@ -52,6 +52,10 @@ Objetivo: correr el torrent dentro de la app, exponer `http://127.0.0.1:PORT/str
 
 ## Pendiente: selector de archivos para packs/batches de Nyaa
 
+> Estado: implementado en app (`app/episode.tsx`) y módulo nativo (`fileName` +
+> fallback con `selectionWarning`). `tsc` y `compileDebugKotlin` pasan; falta
+> probar en el teléfono y marcar los criterios de abajo.
+
 ### Problema
 
 Cuando el release es un **pack de temporada** (`01–12`, batch, etc.), el
@@ -170,7 +174,7 @@ Mejora opcional (más robusta, sin depender de `files[]`):
 - [ ] Sin módulo nativo / iOS: sigue abriendo el magnet en el cliente externo.
 - [ ] Volver del reproductor detiene el torrent y limpia
       `cacheDir/torrents/<infoHash>`.
-- [ ] `tsc` y build Android sin errores.
+- [x] `tsc` y build Android sin errores.
 
 ### Archivos a tocar
 

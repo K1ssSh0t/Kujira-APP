@@ -48,6 +48,8 @@ export interface TorrentStreamStatus {
     savedPath?: string;
     /** Mensaje de error si la copia automatica fallo. */
     saveError?: string;
+    /** Aviso si el fileName pedido no existia en el torrent y se uso el mayor. */
+    selectionWarning?: string;
     error?: string;
 }
 
@@ -58,6 +60,8 @@ export interface StartTorrentOptions {
     torrentUrl?: string;
     /** Titulo para la notificacion del servicio. */
     title?: string;
+    /** Archivo de video a reproducir dentro del torrent (packs/batches). */
+    fileName?: string;
     /** Copiar el video automaticamente cuando termine la descarga. */
     saveOnComplete?: boolean;
     /** Destino de la copia automatica. */

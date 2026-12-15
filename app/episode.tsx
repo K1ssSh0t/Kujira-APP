@@ -50,11 +50,13 @@ import { addToHistory } from "~/lib/history";
 import { syncEpisodeToMAL } from "~/lib/sync/service";
 
 interface Server {
+    id?: string;
     name: string;
     url: string;
     source: string;
     language?: string;
     type?: "torrent" | string;
+    isBatch?: boolean;
     infoHash?: string;
     quality?: string;
     codec?: string;
@@ -64,10 +66,18 @@ interface Server {
     leechers?: number;
 }
 
+interface TorrentFile {
+    name: string;
+    size: string;
+    sizeBytes: number;
+}
+
 interface EpisodeDetails {
     title: string;
     numberEpisode: string;
     servers: Server[];
+    files?: TorrentFile[];
+    release?: { isBatch?: boolean; infoHash?: string };
 }
 
 const BASE_API_URL = "https://kujira.unusualoticramo.workers.dev";
@@ -75,6 +85,29 @@ const BASE_API_URL = "https://kujira.unusualoticramo.workers.dev";
 /** Nyaa entrega magnets, no URLs de video: hay que abrirlos en un cliente torrent. */
 const isTorrentServer = (server: Server) =>
     server.type === "torrent" || server.url.startsWith("magnet:");
+
+const VIDEO_EXTENSIONS = [
+    ".mkv",
+    ".mp4",
+    ".avi",
+    ".webm",
+    ".m4v",
+    ".ts",
+    ".m2ts",
+    ".mov",
+    ".flv",
+];
+
+const isVideoFileName = (name: string) => {
+    const lower = name.toLowerCase();
+    return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+};
+
+const baseName = (name: string) => {
+    const normalized = name.replace(/\\/g, "/");
+    const slash = normalized.lastIndexOf("/");
+    return slash >= 0 ? normalized.slice(slash + 1) : normalized;
+};
 
 function getImageSource(uri?: string, provider?: string) {
     if (!uri) return undefined;
@@ -145,6 +178,12 @@ export default function EpisodeScreen() {
     const [selectedServer, setSelectedServer] = React.useState<Server | null>(
         null,
     );
+    const [fileSelectorVisible, setFileSelectorVisible] =
+        React.useState(false);
+    const [batchServer, setBatchServer] = React.useState<Server | null>(null);
+    const [chosenFileName, setChosenFileName] = React.useState<string | null>(
+        null,
+    );
 
     const videoRef = React.useRef<VideoRef>(null);
     const currentTimeRef = React.useRef(0);
@@ -174,6 +213,7 @@ export default function EpisodeScreen() {
         }
         if (!status?.active) {
             setActiveTorrent(null);
+            setChosenFileName(null);
             return;
         }
 
@@ -203,6 +243,7 @@ export default function EpisodeScreen() {
         pendingTorrentStopRef.current = false;
         await stopTorrent().catch(() => {});
         setActiveTorrent(null);
+        setChosenFileName(null);
     };
 
     const closeInternalPlayer = () => {
@@ -219,6 +260,7 @@ export default function EpisodeScreen() {
             setActiveTorrent(status.active ? status : null);
             if (!status.active) {
                 pendingTorrentStopRef.current = false;
+                setChosenFileName(null);
                 return;
             }
             if (status.message) {
@@ -230,6 +272,7 @@ export default function EpisodeScreen() {
                     pendingTorrentStopRef.current = false;
                     stopTorrent().catch(() => {});
                     setActiveTorrent(null);
+                    setChosenFileName(null);
                 }
             }
         });
@@ -351,7 +394,48 @@ export default function EpisodeScreen() {
         fetchData();
     }, [url]);
 
+    const batchVideoFiles = React.useMemo(() => {
+        const files = details?.files ?? [];
+        return files
+            .filter((file) => isVideoFileName(file.name))
+            .slice()
+            .sort((a, b) =>
+                a.name.localeCompare(b.name, undefined, {
+                    numeric: true,
+                    sensitivity: "base",
+                }),
+            );
+    }, [details]);
+
+    const closeFileSelector = () => {
+        setFileSelectorVisible(false);
+        setBatchServer(null);
+    };
+
+    const handleBatchFileSelect = async (fileName: string) => {
+        const server = batchServer;
+        setFileSelectorVisible(false);
+        setBatchServer(null);
+        if (!server) return;
+        await startTorrentPlay(server, fileName);
+    };
+
     const handleServerPress = (server: Server) => {
+        if (
+            isTorrentServer(server) &&
+            isTorrentStreamAvailable &&
+            (server.isBatch || details?.release?.isBatch)
+        ) {
+            if (batchVideoFiles.length > 1) {
+                setBatchServer(server);
+                setFileSelectorVisible(true);
+                return;
+            }
+            if (batchVideoFiles.length === 1) {
+                void startTorrentPlay(server, batchVideoFiles[0].name);
+                return;
+            }
+        }
         setSelectedServer(server);
         setOptionModalVisible(true);
     };
@@ -630,19 +714,16 @@ export default function EpisodeScreen() {
         return false;
     };
 
-    const handleTorrentPlay = async () => {
-        if (!selectedServer) return;
-        const server = selectedServer;
-        setOptionModalVisible(false);
-        setSelectedServer(null);
-        await addCurrentEpisodeToHistory();
-
+    const startTorrentPlay = async (server: Server, fileName?: string) => {
         // Sin modulo nativo (iOS o build viejo) seguimos con el cliente externo.
         if (Platform.OS !== "android" || !isTorrentStreamAvailable) {
+            await addCurrentEpisodeToHistory();
             await openMagnet(server.url);
             return;
         }
 
+        await addCurrentEpisodeToHistory();
+        setChosenFileName(fileName ?? null);
         setTorrentMessage("Obteniendo metadatos del torrent…");
         setTorrentPreparing(true);
         try {
@@ -660,14 +741,21 @@ export default function EpisodeScreen() {
                 magnet: server.url,
                 torrentUrl: server.source,
                 title,
+                fileName,
                 saveOnComplete: canAutoSave,
                 saveLocation: torrentSettings.saveLocation,
             });
             if (!status.active) {
                 // Se cancelo mientras se preparaba (stop o salida).
+                setChosenFileName(null);
                 return;
             }
             setActiveTorrent(status);
+            if (status.selectionWarning) {
+                toast.error("Archivo no encontrado en el torrent", {
+                    description: status.selectionWarning,
+                });
+            }
             if (!status.url) {
                 throw new Error("El servidor local no devolvió una URL");
             }
@@ -681,6 +769,14 @@ export default function EpisodeScreen() {
         } finally {
             setTorrentPreparing(false);
         }
+    };
+
+    const handleTorrentPlay = async () => {
+        if (!selectedServer) return;
+        const server = selectedServer;
+        setOptionModalVisible(false);
+        setSelectedServer(null);
+        await startTorrentPlay(server);
     };
 
     const handleSaveTorrentVideo = async () => {
@@ -797,6 +893,7 @@ export default function EpisodeScreen() {
                                 onPress={() => {
                                     stopTorrent().catch(() => {});
                                     setActiveTorrent(null);
+                                    setChosenFileName(null);
                                 }}
                             >
                                 <Text className="text-destructive text-[12px]">
@@ -808,9 +905,12 @@ export default function EpisodeScreen() {
                             className="text-muted-foreground text-[11px] mt-1"
                             numberOfLines={1}
                         >
-                            {activeTorrent.fileName ??
-                                activeTorrent.name ??
-                                "Video"}{" "}
+                            {baseName(
+                                activeTorrent.fileName ??
+                                    chosenFileName ??
+                                    activeTorrent.name ??
+                                    "Video",
+                            )}{" "}
                             ·{" "}
                             {Math.round((activeTorrent.progress ?? 0) * 100)}%
                             {formatRate(activeTorrent.downloadRate)
@@ -1090,6 +1190,63 @@ export default function EpisodeScreen() {
                             )}
                         <Button
                             onPress={closeOptionModal}
+                            variant="ghost"
+                            className="mt-3 h-11 rounded-2xl"
+                        >
+                            <Text>Cancelar</Text>
+                        </Button>
+                    </View>
+                </View>
+            </Modal>
+
+            <Modal
+                visible={fileSelectorVisible}
+                onRequestClose={closeFileSelector}
+                transparent
+                animationType="fade"
+            >
+                <View className="flex-1 justify-center items-center bg-black/70 p-5">
+                    <View className="bg-card p-5 rounded-[24px] w-full max-w-sm border border-border/60 shadow-xl shadow-black/40">
+                        <Text className="text-[17px] font-extrabold tracking-tight text-foreground text-center">
+                            Seleccionar archivo
+                        </Text>
+                        <Text
+                            className="text-[13px] text-muted-foreground text-center mt-1 mb-4"
+                            numberOfLines={2}
+                        >
+                            {batchServer?.name ??
+                                "Este torrent contiene varios videos"}
+                        </Text>
+                        <ScrollView
+                            style={{ maxHeight: 380 }}
+                            showsVerticalScrollIndicator={false}
+                        >
+                            <View className="gap-y-2">
+                                {batchVideoFiles.map((file) => (
+                                    <TouchableOpacity
+                                        key={file.name}
+                                        onPress={() =>
+                                            handleBatchFileSelect(file.name)
+                                        }
+                                        className="p-3 rounded-2xl border border-border/60 bg-secondary/50 active:opacity-70"
+                                    >
+                                        <Text
+                                            className="text-foreground text-[13px] font-semibold"
+                                            numberOfLines={2}
+                                        >
+                                            {baseName(file.name)}
+                                        </Text>
+                                        {!!file.size && (
+                                            <Text className="text-muted-foreground text-[11px] mt-1">
+                                                {file.size}
+                                            </Text>
+                                        )}
+                                    </TouchableOpacity>
+                                ))}
+                            </View>
+                        </ScrollView>
+                        <Button
+                            onPress={closeFileSelector}
                             variant="ghost"
                             className="mt-3 h-11 rounded-2xl"
                         >
